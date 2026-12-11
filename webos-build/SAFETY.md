@@ -62,6 +62,9 @@ $APP/rpiplay-start.sh stop
 luna-send -n 1 -w 30000 luna://com.webos.appInstallService/dev/remove '{"id":"com.rpiplay.airplay"}'
 ```
 
+The removal finishes in the background a few seconds after the call
+returns.
+
 ### 1.2 Persistent scripts in `/media/developer/persist/`
 
 | File | Written by | Purpose |
@@ -75,8 +78,7 @@ luna-send -n 1 -w 30000 luna://com.webos.appInstallService/dev/remove '{"id":"co
 `install-ipk.sh` and `tv-run.sh` also delete `persist/rpiplay` and
 `persist/rpiplay-start.sh` (left over from installs before 1.1).
 
-**Undo** (do sections 2.1 and 2.2 first, or `startup.sh` puts things back
-at the next boot):
+**Undo** (do section 2 first, or `startup.sh` puts things back):
 
 ```sh
 rm -f $P/startup.sh $P/powerwatch.sh $P/powerwatch.log $P/devmode_token $P/root_authorized_keys
@@ -90,7 +92,23 @@ with your root setup.
 `startup.sh` runs once when installed and then on every boot. It
 re-applies everything in this section each time, and once more 150 s
 after boot, because the Dev Mode app sometimes re-extracts a clean copy of
-its files mid-boot. **Remove the hook (2.1) before undoing anything else.**
+its files mid-boot. **Before undoing anything else, stop any running
+copy of `startup.sh` (including that delayed step) and remove it, then
+remove the hook (2.1):**
+
+```sh
+for p in /proc/[0-9]*; do
+    case "$(tr '\0' ' ' < $p/cmdline 2>/dev/null)" in
+        *persist/startup.sh*) kill "${p#/proc/}" 2>/dev/null ;;
+    esac
+done
+rm -f $P/startup.sh
+```
+
+If you skip this, an uninstall in the first few minutes after boot can be
+undone 150 s after boot. Versions before 2026-12-11 could also point LG's
+session check at a token file that no longer exists, which would make the
+TV wipe `/media/developer` at the next boot.
 
 ### 2.1 Hook in LG's `start-devmode.sh`
 
@@ -274,8 +292,10 @@ Don't run these unless you know what they do.
 
 ## 6. Full uninstall, in one go
 
-The sections above in the right order. **This exact sequence has not yet
-been run end to end on a TV.** Each step is the same as the undo above.
+The sections above in the right order. Each step is the same as the undo
+above. Tested on the 49UF850V on 2026-12-11 without the final reboot (every
+item verified gone, then reinstalled with `install-ipk.sh`); the reboot
+step itself has not been run yet.
 
 ```sh
 APP=/media/developer/apps/usr/palm/applications/com.rpiplay.airplay
@@ -283,7 +303,13 @@ P=/media/developer/persist
 SD=/media/cryptofs/apps/usr/palm/services/com.palmdts.devmode.service/start-devmode.sh
 PR=/var/luna/preferences
 
-# stop RPiPlay and the keep-awake loop
+# stop the boot script (and its delayed re-patch), RPiPlay and the keep-awake loop
+for p in /proc/[0-9]*; do
+    case "$(tr '\0' ' ' < $p/cmdline 2>/dev/null)" in
+        *persist/startup.sh*) kill "${p#/proc/}" 2>/dev/null ;;
+    esac
+done
+rm -f $P/startup.sh
 [ -x $APP/rpiplay-start.sh ] && $APP/rpiplay-start.sh stop
 kill $(cat /tmp/powerwatch.pid 2>/dev/null) 2>/dev/null
 
@@ -300,6 +326,7 @@ fi
 luna-send -n 1 -w 30000 luna://com.webos.appInstallService/dev/remove '{"id":"com.rpiplay.airplay"}'
 rm -f $P/startup.sh $P/powerwatch.sh $P/powerwatch.log $P/devmode_token $P/root_authorized_keys
 rm -rf $P/smpslot
+sleep 5; [ -d $APP ] && echo "app still present: run the dev/remove line again"
 
 # optional: turn auto-power-off back on (3.3)
 # luna-send -n 1 luna://com.webos.settingsservice/setSystemSettings '{"settings":{"autoPowerOff15Min":true}}'

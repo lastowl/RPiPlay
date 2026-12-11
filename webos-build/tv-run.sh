@@ -67,6 +67,7 @@ rm -f /media/developer/persist/rpiplay /media/developer/persist/rpiplay-start.sh
 # hook and may start a supervisor itself, so stop first and start below with
 # the debug environment applied
 $START stop
+rm -f /tmp/rpiplay_startup    # once-per-boot marker: re-apply on every deploy
 $STARTUP
 $START stop
 # Debug: RPIPLAY_DUMP_DIR=/tmp/rpdump ./tv-run.sh saves the H.264 sent after each rotation

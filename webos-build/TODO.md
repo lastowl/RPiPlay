@@ -279,8 +279,12 @@ variant and its error analysis): `webos-build/LATENCY-MEASUREMENTS.md`.
 Agreed 2026-10-31 after the wedge incident: no community/Reddit
 testing until all four rungs are done.
 
-1. ~~**SAFETY.md**~~ drafted 2026-12-11 (`webos-build/SAFETY.md`; the
-   full-uninstall sequence still needs one run on a TV) - exhaustive list of everything the app and
+1. ~~**SAFETY.md**~~ done 2026-12-11 (`webos-build/SAFETY.md`). Uninstall
+   tested on the UF850V without the reboot step, then reinstalled from the
+   v1.2.0 release. The test found an uninstall racing startup.sh's +150 s
+   re-patch could leave LG's session check reading a missing token (=> wipe
+   at next boot); fixed in startup.sh, install-ipk.sh, tv-run.sh. Reboot
+   step not yet run (needs the towelroot fallback) - exhaustive list of everything the app and
    `install-ipk.sh` write/patch on a TV (files, ports, luna calls,
    boot-chain hooks) with a one-command un-do for each. Written so a
    non-rooted stranger can audit it.

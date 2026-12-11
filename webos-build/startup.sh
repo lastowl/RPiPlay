@@ -94,6 +94,8 @@ rm -f "$PREFS"/dc* 2>/dev/null    # devmode reboot/session counters
 # --- patch + self-heal start-devmode.sh ---------------------------------------
 patch_start_devmode() {
     [ -f "$START_DEVMODE" ] || return 0
+    # Uninstalled since this boot began (SAFETY.md): touch nothing
+    [ -f "$PERSIST/startup.sh" ] || return 0
     # a) old towelroot-era hook block -> new one; add it when absent
     if ! grep -q "RPIPLAY BOOT HOOK" "$START_DEVMODE" 2>/dev/null; then
         sed -i "/=== AUTOROOT BOOT HOOK ===/,/=== END AUTOROOT ===/d" \
@@ -108,10 +110,18 @@ LD_PRELOAD="" nohup /media/developer/persist/startup.sh > /dev/null 2>\&1 < /dev
     # b) point the session check at the preserved token, so an expired
     #    session can never rm -rf the flag directory (the dev-mode app keeps
     #    the token renewed; worst case this mirrors the old behaviour)
+    #    NEVER point the check at a missing or empty copy: LG would read an
+    #    empty token, fail the check and wipe /media/developer at next boot
+    #    (nearly happened 2026-12-11, uninstall racing the +150 s re-patch).
+    mkdir -p "$PERSIST"
+    if [ -s "$TOKEN_FILE" ]; then
+        cp -f "$TOKEN_FILE" "$PERSIST/devmode_token" 2>/dev/null
+    elif [ -s "$PREFS/devmode_enabled" ] && [ -f "$PREFS/devmode_enabled" ]; then
+        cp -f "$PREFS/devmode_enabled" "$PERSIST/devmode_token" 2>/dev/null
+    fi
+    [ -s "$PERSIST/devmode_token" ] || { log "no session token to preserve - check left unpatched"; return 0; }
     grep -q "cat /var/luna/preferences/devmode_enabled);" "$START_DEVMODE" 2>/dev/null && \
     ! grep -q "persist/devmode_token" "$START_DEVMODE" 2>/dev/null && {
-        mkdir -p "$PERSIST"
-        cp -f "$TOKEN_FILE" "$PERSIST/devmode_token" 2>/dev/null
         sed -i "s|cat /var/luna/preferences/devmode_enabled);|cat /media/developer/persist/devmode_token);|" \
             "$START_DEVMODE" 2>/dev/null
         log "session check pointed at persist/devmode_token"

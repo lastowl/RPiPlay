@@ -72,6 +72,9 @@ chmod 755 $APP_DIR
 # devmode flag to a permanent directory, patches the start-devmode.sh hook,
 # ensures root sshd and the supervisor, and is once-per-boot guarded itself.
 chmod 755 /media/developer/persist/startup.sh
+# startup.sh runs once per boot; clear its marker so a reinstall after an
+# uninstall in the same boot really re-applies everything
+rm -f /tmp/rpiplay_startup
 /media/developer/persist/startup.sh
 
 # Pre-1.1 layout had the binary and script in persist/
