@@ -249,15 +249,9 @@ void audio_renderer_webos_session_end(void) {
     volume_muted = 0;
 }
 
-/* Runs luna-send; returns the first line of the reply in out. */
+/* One bus call (webos_bus.c); returns the first line of the reply in out. */
 static int luna_call(const char *uri, const char *payload, char *out, int out_len) {
-    char cmd[256];
-    snprintf(cmd, sizeof(cmd), "luna-send -n 1 -w 3000 %s '%s' 2>/dev/null", uri, payload);
-    FILE *fp = popen(cmd, "r");
-    if (!fp) return 0;
-    int ok = fgets(out, out_len, fp) != NULL;
-    pclose(fp);
-    return ok;
+    return webos_bus_call(uri, payload, out, out_len, 3000);
 }
 
 static int tv_get_volume(void) {

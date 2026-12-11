@@ -16,4 +16,14 @@ void video_renderer_webos_push_audio(video_renderer_t *renderer, const unsigned 
 /* Forget the session's volume reference (the next iOS volume is the new baseline). */
 void audio_renderer_webos_session_end(void);
 
+/*
+ * One luna bus call (webos_bus.c): luna-send when rooted, or through the app's
+ * JS service when it started rpiplay with RPIPLAY_BUS_FD (no root). The first
+ * line of the reply goes in out. Returns 1 when a reply came.
+ */
+int webos_bus_call(const char *uri, const char *payload, char *out, int out_len, int timeout_ms);
+
+/* 1 when rpiplay runs under the app's service, without root. */
+int webos_bus_helper(void);
+
 #endif

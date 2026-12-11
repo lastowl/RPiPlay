@@ -10,6 +10,17 @@ html, body {
     background: transparent;
     overflow: hidden;
 }
+#status {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 40%;
+    text-align: center;
+    color: #fff;
+    font: 44px sans-serif;
+    background: transparent;
+}
+#status small { display: block; font-size: 28px; color: #bbb; margin-top: 18px; }
 video {
     position: absolute;
     left: 0;
@@ -105,7 +116,92 @@ function readParams() {
     return out;
 }
 
+/*
+ * AirPlay itself: the app's service starts RPiPlay without root, or finds the
+ * boot chain's rooted copy running and leaves it be. Called each time the app
+ * opens, so opening it once is enough to switch AirPlay on in Developer Mode.
+ */
+var SERVICE = "luna://com.rpiplay.airplay.service/";
+var serviceBridges = [];
+
+function callService(method, params, done) {
+    if (typeof PalmServiceBridge === "undefined") return done && done(null);
+    var bridge = new PalmServiceBridge();
+    serviceBridges.push(bridge);    // kept, or the reply is dropped with it
+    bridge.onservicecallback = function (text) {
+        serviceBridges.splice(serviceBridges.indexOf(bridge), 1);
+        var r = null;
+        try { r = JSON.parse(text); } catch (e) {}
+        if (done) done(r);
+    };
+    bridge.call(SERVICE + method, JSON.stringify(params || {}));
+}
+
+function airplayName() {
+    try { return localStorage.getItem("airplayName") || "LG TV"; } catch (e) { return "LG TV"; }
+}
+
+/* Opened from the TV's apps rather than by a phone connecting. */
+function showStatus(r) {
+    var el = document.getElementById("status");
+    if (!el) {
+        el = document.createElement("div");
+        el.id = "status";
+        document.body.appendChild(el);
+        document.body.style.background = "#000";
+    }
+    var line, more = "Start Screen Mirroring on an iPhone, iPad or Mac.";
+    if (!r || !r.returnValue) {
+        line = "AirPlay could not be started";
+        more = r && r.errorText ? r.errorText : "The app's service did not answer.";
+    } else if (r.mode === "root") {
+        line = "AirPlay is on";
+    } else if (r.mode === "service") {
+        line = "AirPlay is on as \u201c" + r.name + "\u201d";
+        more += " It stays on until the TV is switched off; open this app again after that.";
+    } else {
+        line = "AirPlay is starting\u2026";
+    }
+    el.innerHTML = line + "<small>" + more + "</small>";
+}
+
+function startAirplay(manual) {
+    callService("start", { name: airplayName() }, function (r) {
+        if (manual) showStatus(r);
+    });
+}
+
+function launchedForStream() {
+    var p = launchParams();
+    return !!(p.udpPort || p.testFile);
+}
+
+function launchParams() {
+    try {
+        return (window.PalmSystem && PalmSystem.launchParams ? JSON.parse(PalmSystem.launchParams) : null) || {};
+    } catch (e) {
+        return {};
+    }
+}
+
 function startPlayer() {
+    /* Without root RPiPlay cannot close this app (closeByAppId is private),
+     * so at the end of a session it relaunches it with "close". */
+    if (launchParams().close) {
+        var old = document.getElementById("player");
+        if (old) old.pause();
+        window.close();
+        return;
+    }
+    if (!launchedForStream()) {
+        startAirplay(true);
+        return;
+    }
+    var st = document.getElementById("status");
+    if (st) {
+        st.parentNode.removeChild(st);
+        document.body.style.background = "transparent";
+    }
     var p = readParams();
     var old = document.getElementById("player");
     if (old) {

@@ -63,6 +63,32 @@ manager, makes them executable, sets up autostart at boot and starts
 RPiPlay right away. It needs the same root SSH access and key as above
 (different key: pass it as a third argument).
 
+## Without root (Developer Mode only)
+
+The same package runs on a TV that is only in LG's Developer Mode, with no
+root and no changes outside the app:
+
+1. Install `com.rpiplay.airplay_<version>_all.ipk` the way you install any
+   dev-mode app, e.g. with the webOS SDK:
+   `ares-install --device <your-tv> com.rpiplay.airplay_<version>_all.ipk`.
+2. Open **AirPlay Mirror** from the TV's apps. It says "AirPlay is on as
+   "LG TV"" and the TV appears in Screen Mirroring on your iPhone.
+3. Press Back or Home: AirPlay stays on until the TV is switched off. After
+   switching the TV on, open the app once more.
+
+How it works: the app's JS service runs the bundled RPiPlay as the
+dev-mode user and makes its system calls for it (show and close the player,
+volume, mute), since an app's own processes can't. Differences from a
+rooted install:
+
+- No start at boot: Developer Mode has no way to start an app by itself.
+- The AirPlay name is "LG TV": reading the TV's own network name needs root.
+- Developer Mode's session still expires unless you extend it in LG's
+  Developer Mode app, and LG removes dev-mode apps when it does.
+
+On a rooted TV the service sees the boot chain's RPiPlay and starts nothing,
+so opening the app never makes the TV appear twice.
+
 ## Setup details
 
 ### SSH key

@@ -9,7 +9,11 @@ Apple TV and no Raspberry Pi. This is a fork of
 > TV's developer-mode boot script. Please don't install it on a TV you
 > depend on until the
 > [beta-readiness gate](webos-build/TODO.md#beta-readiness-gate-before-any-other-persons-tv-runs-this)
-> is done. A no-root install mode is one of the remaining items.
+> is done.
+>
+> It can also run **without root**, in plain Developer Mode: install the
+> package with your usual dev-mode tool and open the app once after each
+> time the TV is switched on. See [Without root](webos-build/INSTALL.md#without-root-developer-mode-only).
 
 ## What works
 
@@ -18,7 +22,8 @@ Apple TV and no Raspberry Pi. This is a fork of
   screen to TV picture)
 - Rotation, handled automatically
 - The iPhone's volume slider controls the TV's volume
-- Starts at boot and appears under the TV's own network name
+- Rooted: starts at boot and appears under the TV's own network name
+- Without root: starts when you open the app, as "LG TV"
 - Uses ~20% of one CPU core (the TV has four)
 
 It speaks AirPlay 1 mirroring, which every current iPhone still supports.
@@ -42,6 +47,8 @@ document, so behaviour on other webOS versions is unknown.
 
 ## Install
 
+Rooted TVs:
+
 1. **Read [SAFETY.md](webos-build/SAFETY.md).** It lists everything the
    install changes on the TV, including a root ssh server on port 22 and a
    patch to the dev-mode boot script, and gives an undo command for each.
@@ -54,6 +61,9 @@ document, so behaviour on other webOS versions is unknown.
    cd RPiPlay
    ./webos-build/install-ipk.sh com.rpiplay.airplay_<version>_all.ipk <tv-ip> [ssh-key]
    ```
+
+Without root, install the same `.ipk` with the webOS SDK's `ares-install`
+or a dev-mode installer, and open **AirPlay Mirror** on the TV.
 
 Full instructions, including building from source with Docker, are in
 [webos-build/INSTALL.md](webos-build/INSTALL.md).

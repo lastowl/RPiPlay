@@ -22,16 +22,23 @@ WORK=$(mktemp -d "$SCRIPT_DIR/output/.ipk.XXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 
 APP="$WORK/data/usr/palm/applications/$APP_ID"
-mkdir -p "$APP/bin" "$WORK/data/usr/palm/packages/$APP_ID" "$WORK/control"
+SVC_ID=$APP_ID.service
+SVC="$WORK/data/usr/palm/services/$SVC_ID"
+mkdir -p "$APP/bin" "$SVC" "$WORK/data/usr/palm/packages/$APP_ID" "$WORK/control"
 cp "$SCRIPT_DIR"/app/* "$APP/"
-cp "$BIN" "$APP/bin/rpiplay"
 cp "$SCRIPT_DIR/rpiplay-start.sh" "$APP/rpiplay-start.sh"
-chmod 755 "$APP/bin/rpiplay" "$APP/rpiplay-start.sh"
+# One copy of the binary, in the service: without root the service can only
+# run what is inside its own folder. The rooted path finds it there too.
+cp "$SCRIPT_DIR"/service/* "$SVC/"
+cp "$BIN" "$SVC/rpiplay"
+chmod 755 "$SVC/rpiplay" "$APP/rpiplay-start.sh"
+rmdir "$APP/bin"
 cat > "$WORK/data/usr/palm/packages/$APP_ID/packageinfo.json" <<EOF
 {
     "id": "$APP_ID",
     "version": "$VERSION",
-    "app": "$APP_ID"
+    "app": "$APP_ID",
+    "services": ["$SVC_ID"]
 }
 EOF
 cat > "$WORK/control/control" <<EOF

@@ -185,19 +185,11 @@ static long long now_ms(void) {
 }
 
 static void luna_send(const char *uri, const char *payload) {
-    char cmd[512];
-    snprintf(cmd, sizeof(cmd), "luna-send -n 1 -w 5000 %s '%s' 2>&1", uri, payload);
-    FILE *fp = popen(cmd, "r");
-    if (!fp) {
-        printf("[webos-video] popen failed for %s\n", uri);
-        return;
-    }
     char result[256];
-    if (fgets(result, sizeof(result), fp))
-        printf("[webos-video] %s -> %s", uri, result);
+    if (webos_bus_call(uri, payload, result, sizeof(result), 5000))
+        printf("[webos-video] %s -> %s%s", uri, result, strchr(result, '\n') ? "" : "\n");
     else
         printf("[webos-video] %s -> (no reply; running inside the dev-mode jail?)\n", uri);
-    pclose(fp);
     fflush(stdout);
 }
 
@@ -250,7 +242,13 @@ static int media_pipeline_running(void) {
 }
 
 static void close_app(video_renderer_webos_t *r) {
-    luna_send("luna://com.webos.applicationManager/closeByAppId", "{\"id\":\"" APP_ID "\"}");
+    /* closeByAppId is on the private bus only: without root (webos_bus_helper)
+     * the app's service gets "Unknown method", so the player is relaunched
+     * with "close" and closes itself. */
+    if (webos_bus_helper())
+        luna_send("luna://com.webos.applicationManager/launch", "{\"id\":\"" APP_ID "\",\"params\":{\"close\":true}}");
+    else
+        luna_send("luna://com.webos.applicationManager/closeByAppId", "{\"id\":\"" APP_ID "\"}");
     r->app_launched = 0;
     r->tv_ready = 0;
     r->bound_ms = 0;

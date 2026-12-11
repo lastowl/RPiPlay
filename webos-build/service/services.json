@@ -1,0 +1,15 @@
+{
+    "id": "com.rpiplay.airplay.service",
+    "description": "Runs RPiPlay without root and makes its bus calls",
+    "services": [
+        {
+            "name": "com.rpiplay.airplay.service",
+            "description": "RPiPlay AirPlay receiver",
+            "commands": [
+                { "name": "start", "public": true },
+                { "name": "stop", "public": true },
+                { "name": "status", "public": true }
+            ]
+        }
+    ]
+}

@@ -119,6 +119,7 @@ $CC $CFLAGS $DEFS $INC -I/webos $FDK_INC -c /webos/audio_renderer_webos.c -o $WO
 # Compile glibc compat shims (getentropy, explicit_bzero for glibc <2.25)
 echo "  glibc compat shims..."
 $CC $CFLAGS -c /webos/glibc_compat.c -o $WORKDIR/obj/glibc_compat.o
+$CC $CFLAGS $DEFS $INC -I/webos -std=gnu99 -c /webos/webos_bus.c -o $WORKDIR/obj/webos_bus.o
 
 # Compile main
 echo "  main..."

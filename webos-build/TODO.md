@@ -222,7 +222,17 @@ variant and its error analysis): `webos-build/LATENCY-MEASUREMENTS.md`.
      any webOS 3.5+ panel**, where Homebrew runs native apps properly
      and the same sample should just display.
 
-1b. **No-root mode: probe results** (2026-12-11, UF850V, webOS 2.2.3)
+1b. ~~**No-root mode**~~ done 2026-12-11 in 1.3.0 (UF850V, webOS 2.2.3):
+   the package's JS service (`webos-build/service/`) runs RPiPlay as the
+   dev-mode user, and `webos_bus.c` sends its bus calls over fd 3 to the
+   service instead of luna-send. Tested end to end without root: mirroring
+   with audio and rotation, volume and mute from the phone, player closes on
+   disconnect. `closeByAppId` is private-bus only ("Unknown method" from the
+   service), so the player is relaunched with `"close": true` and closes
+   itself. Rooted path unchanged apart from the binary's new place
+   (`services/com.rpiplay.airplay.service/rpiplay`). Probe notes below.
+
+   Probe results (2026-12-11):
    Goal: one package that runs both ways - rooted (today's path, boot
    autostart) and plain dev mode (no root, no boot hook). Probe app on the
    `experiments` branch (`webos-build/probes/noroot-probe`). Findings:
@@ -306,6 +316,13 @@ variant and its error analysis): `webos-build/LATENCY-MEASUREMENTS.md`.
    2. Wake-on-demand: iOS Shortcut on "when I start mirroring" -> SSH/
       WoL to wake the TV (wake-tv.sh already proves WoL) then let
       startup.sh's supervisor start the session. Costs ~15-30 s of boot.
+   2b. "Screen off" standby (root): tvpowerd has `turnOffScreen` /
+      `turnOnScreen` and a "Screen Off" state (found 2026-12-11). Keep the
+      TV running with the panel off, RPiPlay turns the screen on when a
+      phone connects and off again after the session or an idle timeout.
+      powerwatch already stops the 15-minute switch-off. Measure the draw
+      with a plug meter first. Later maybe: `registerPowerOffRequest` to
+      turn the remote's power button into screen-off.
    3. True standby streaming (proxy): never really off; needs the panel
       or standby power to carry video — likely not possible on LM15U,
       park until tier 2 feels bad.

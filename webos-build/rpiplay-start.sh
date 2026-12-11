@@ -14,7 +14,10 @@
 # RPIPLAY_ARGS in the environment adds RPiPlay options (e.g. -d for debug logs).
 
 DIR=$(cd "$(dirname "$0")" && pwd)
-BIN=$DIR/bin/rpiplay
+# 1.3 and later: the binary is in the app's service, which needs it inside its
+# own folder to run RPiPlay without root.
+BIN=$DIR/../../services/com.rpiplay.airplay.service/rpiplay
+[ -x "$BIN" ] || BIN=$DIR/bin/rpiplay
 [ -x "$BIN" ] || BIN=$DIR/rpiplay    # pre-1.1 layout: binary next to the script
 LOG=/tmp/rpiplay.log
 LOCK=/tmp/rpiplay-start.lock    # held (as a directory) by the running supervisor
@@ -47,6 +50,11 @@ if ! mkdir $LOCK 2>/dev/null; then
     echo "rpiplay-start.sh is already running (rpiplay-start.sh stop to restart)"
     exit 0
 fi
+
+# The app's service may run its own RPiPlay without root (opened before this
+# started, or restarted by it during an install): two would both advertise.
+luna-send -n 1 -w 5000 luna://com.rpiplay.airplay.service/stop '{}' \
+    < /dev/null > /dev/null 2>&1
 
 # Advertise under the TV's own network name (Settings > Network > TV Name).
 # At boot the settings service may not be up yet, so keep asking for a while.

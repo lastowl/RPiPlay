@@ -53,14 +53,17 @@ if [ "$2" = "stop" ]; then
 fi
 
 echo "=== Uploading binary and app to $TV ==="
-ssh "mkdir -p $APP_DIR/bin && cat > $APP_DIR/bin/rpiplay.new && chmod 755 $APP_DIR/bin/rpiplay.new" < "$SCRIPT_DIR/output/rpiplay"
+SVC_DIR=$APP_DIR/../../services/com.rpiplay.airplay.service
+ssh "mkdir -p $SVC_DIR && cat > $SVC_DIR/rpiplay.new && chmod 755 $SVC_DIR/rpiplay.new" < "$SCRIPT_DIR/output/rpiplay"
+COPYFILE_DISABLE=1 tar -C "$SCRIPT_DIR/service" --uid 0 --gid 0 -cf - . | ssh "tar -C $SVC_DIR -xf -"
 ssh "cat > $START && chmod 755 $START" < "$SCRIPT_DIR/rpiplay-start.sh"
 ssh "cat > $STARTUP && chmod 755 $STARTUP" < "$SCRIPT_DIR/startup.sh"
 COPYFILE_DISABLE=1 tar -C "$SCRIPT_DIR/app" --uid 0 --gid 0 -cf - . | ssh "tar -C $APP_DIR -xf -"
 
 echo "=== Restarting RPiPlay ==="
 tv <<EOF
-mv $APP_DIR/bin/rpiplay.new $APP_DIR/bin/rpiplay
+mv $SVC_DIR/rpiplay.new $SVC_DIR/rpiplay
+rm -rf $APP_DIR/bin    # pre-1.3 layout: binary in the app's bin/
 # Move off the pre-1.1 layout (binary and script lived in persist/)
 rm -f /media/developer/persist/rpiplay /media/developer/persist/rpiplay-start.sh
 # Refresh the boot auto-start chain; it self-patches the start-devmode.sh

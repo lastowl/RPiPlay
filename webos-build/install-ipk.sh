@@ -24,6 +24,10 @@ APP_ID=com.rpiplay.airplay
 APP_DIR=/media/developer/apps/usr/palm/applications/$APP_ID
 SSH="ssh -o BatchMode=yes -o ConnectTimeout=8 -o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa -i $KEY -p 22 root@$TV"
 REMOTE=/media/developer/temp/$APP_ID.ipk
+PKG_INFO=/media/developer/apps/usr/palm/packages/$APP_ID/packageinfo.json
+# The version the ipk carries, from its name (package-app.sh names it so)
+VERSION=$(basename "$IPK" | sed -n 's/^'"$APP_ID"'_\([^_]*\)_.*\.ipk$/\1/p')
+[ -n "$VERSION" ] || { echo "can't read the version from $(basename "$IPK")"; exit 1; }
 
 # Wake the TV from standby if ssh is not answering (see wake-tv.sh; the
 # boot chain may need until +150s for the sshd respawn before auth works)
@@ -57,31 +61,36 @@ pids=\$(pidof rpiplay); [ -n "\$pids" ] && kill \$pids 2>/dev/null
 i=0
 while [ \$i -lt 2 ]; do
     i=\$((i + 1))
-    luna-send -n 8 -w 30000 luna://com.webos.appInstallService/dev/install '{"id":"$APP_ID","ipkUrl":"$REMOTE","subscribe":true}' < /dev/null | tail -1
-    [ -f $APP_DIR/appinfo.json ] && break
+    # Followed to the end: with the service the install takes ~18 status
+    # messages, and stopping early left the old version in place.
+    luna-send -n 40 -w 90000 luna://com.webos.appInstallService/dev/install '{"id":"$APP_ID","ipkUrl":"$REMOTE","subscribe":true}' < /dev/null |
+        grep -o '"state": *"[^"]*"' | tail -1
+    grep -q '"version": *"$VERSION"' $PKG_INFO 2>/dev/null && break
     sleep 3
 done
-if [ ! -f $APP_DIR/appinfo.json ]; then echo "FAILED: app not deployed to $APP_DIR"; exit 1; fi
+if ! grep -q '"version": *"$VERSION"' $PKG_INFO 2>/dev/null; then echo "FAILED: $VERSION not installed (see $PKG_INFO)"; exit 1; fi
 rm -f $REMOTE
 
 # The package manager can drop the exec bits from data.tar
-chmod 755 $APP_DIR/rpiplay-start.sh $APP_DIR/bin/rpiplay 2>/dev/null
+chmod 755 $APP_DIR/rpiplay-start.sh $APP_DIR/bin/rpiplay \
+    $APP_DIR/../../services/com.rpiplay.airplay.service/rpiplay 2>/dev/null
 chmod 755 $APP_DIR
 
 # Boot auto-start: install and exercise the startup chain. It converts the
 # devmode flag to a permanent directory, patches the start-devmode.sh hook,
 # ensures root sshd and the supervisor, and is once-per-boot guarded itself.
 chmod 755 /media/developer/persist/startup.sh
+# Pre-1.1 layout had the binary and script in persist/
+rm -f /media/developer/persist/rpiplay /media/developer/persist/rpiplay-start.sh
+# Stop first, then let startup.sh start the one supervisor: it starts one in
+# the background, and a stop and start here straight after could miss it
+# while it was still starting, leaving two RPiPlays advertising.
+$APP_DIR/rpiplay-start.sh stop
 # startup.sh runs once per boot; clear its marker so a reinstall after an
 # uninstall in the same boot really re-applies everything
 rm -f /tmp/rpiplay_startup
 /media/developer/persist/startup.sh
-
-# Pre-1.1 layout had the binary and script in persist/
-rm -f /media/developer/persist/rpiplay /media/developer/persist/rpiplay-start.sh
-
-$APP_DIR/rpiplay-start.sh stop
-$APP_DIR/rpiplay-start.sh
+i=0; while [ \$i -lt 15 ] && ! pidof rpiplay >/dev/null; do sleep 1; i=\$((i + 1)); done
 sleep 2
 pidof rpiplay >/dev/null && echo "rpiplay running (pid \$(pidof rpiplay)) - AirPlay should show the TV's name" || { echo "rpiplay failed to start:"; cat /tmp/rpiplay.log; }
 EOF

@@ -48,12 +48,17 @@ the same boot-chain changes.
 | What | Where |
 |---|---|
 | Web app (player page, icon, clock page) | `$APP/` |
-| RPiPlay binary | `$APP/bin/rpiplay` |
+| RPiPlay binary | `/media/developer/apps/usr/palm/services/com.rpiplay.airplay.service/rpiplay` (`$APP/bin/rpiplay` before 1.3) |
+| JS service (runs RPiPlay without root) | `/media/developer/apps/usr/palm/services/com.rpiplay.airplay.service/` |
 | Supervisor script | `$APP/rpiplay-start.sh` |
 
 Installed through the TV's own package manager
 (`luna://com.webos.appInstallService/dev/install`), the same route as any
 dev-mode app. Then `chmod 755` on the binary, the script and the app dir.
+
+The service is part of the package and goes with it. On a rooted TV it only
+answers the app's "start" with "already running". Without root it is the
+only thing that runs: see 3.6.
 
 **Undo:**
 
@@ -232,6 +237,8 @@ System calls it makes (`luna-send`):
 - `com.webos.applicationManager/launch` and `closeByAppId` for
   `com.rpiplay.airplay`, to show and hide the player when a phone connects
   and disconnects
+- `com.rpiplay.airplay.service/stop` when the supervisor starts, so the
+  app's own no-root RPiPlay (3.6) is never running beside it
 - `com.webos.settingsservice/getSystemSettings` (network `deviceName`),
   read once at start for the AirPlay name
 - `com.webos.audio/getVolume`, `setVolume`, `setMuted`: **the iPhone's
@@ -298,6 +305,19 @@ folder doesn't exist, nothing happens.
 
 **Undo:** remove the scripts you don't want from that folder, or remove the
 hook (2.1).
+
+### 3.6 Without root: the app's service
+
+Installed without root (see INSTALL.md, "Without root"), nothing in sections
+1.2 to 3.5 exists. Opening the app asks its service
+(`com.rpiplay.airplay.service`) to start RPiPlay, which then runs as the
+dev-mode user with the ports in 3.2. The service makes RPiPlay's system calls
+for it: `applicationManager/launch` of the player (closing it is a launch
+with `"close": true`, as `closeByAppId` is not open to apps), and the
+`com.webos.audio` volume calls. It runs until the TV is switched off or the
+app is removed.
+
+**Undo:** remove the app (1.1).
 
 ## 4. On your computer, not the TV
 
@@ -367,7 +387,7 @@ rmdir /media/cryptofs/apps/usr/palm/applications/com.lgerp.appinstaller 2>/dev/n
 sleep 5; [ -d $APP ] && echo "app still present: run the dev/remove line again"
 
 # optional: turn auto-power-off back on (3.3)
-# luna-send -n 1 luna://com.webos.settingsservice/setSystemSettings '{"settings":{"autoPowerOff15Min":true}}'
+# luna-send -n 1 luna://com.webos.settingsservice/setSystemSettings '{"category":"time","settings":{"autoOff15Min":"on"}}'
 
 reboot
 ```
