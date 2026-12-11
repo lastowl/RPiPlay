@@ -44,8 +44,15 @@ fi
 
 echo "=== Installing $(basename "$IPK") on $TV ==="
 $SSH "cat > $REMOTE" < "$IPK"
-$SSH "cat > /media/developer/persist/startup.sh" < "$SCRIPT_DIR/startup.sh"
-$SSH "cat > /media/developer/persist/powerwatch.sh" < "$SCRIPT_DIR/powerwatch.sh"
+# The boot scripts go to temp first and replace the live copies only once
+# they arrived whole and parse: an empty startup.sh in persist leaves the TV
+# with no root sshd and no RPiPlay at the next boot.
+for f in startup.sh powerwatch.sh; do
+    want=$(wc -c < "$SCRIPT_DIR/$f" | tr -d ' ')
+    $SSH "cat > /media/developer/temp/$f.new" < "$SCRIPT_DIR/$f"
+    $SSH "f=/media/developer/temp/$f.new; [ \"\$(wc -c < \$f)\" = $want ] && sh -n \$f && mv \$f /media/developer/persist/$f" ||
+        { echo "FAILED: $f did not arrive whole; the TV's copy is unchanged"; exit 1; }
+done
 $SSH '/proc/1/root/bin/busybox chroot /proc/1/root /bin/sh -s' <<EOF
 luna-send -n 1 -w 3000 luna://com.webos.applicationManager/closeByAppId '{"id":"$APP_ID"}' < /dev/null > /dev/null 2>&1
 # Kill any supervisor regardless of where its copy lives (the new app files
