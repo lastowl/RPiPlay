@@ -1,0 +1,15 @@
+{
+ "id": "com.rpiplay.airplay",
+ "version": "1.3.0",
+ "type": "web",
+ "title": "AirPlay Mirror",
+ "appDescription": "AirPlay screen mirroring from an iPhone or iPad, with sound. Without root, open the app once after switching the TV on; on a rooted TV it can start at boot (see the install guide).",
+ "iconUri": "https://lastowl.github.io/RPiPlay/icon.png",
+ "sourceUrl": "https://github.com/lastowl/RPiPlay",
+ "rootRequired": "optional",
+ "ipkUrl": "https://github.com/lastowl/RPiPlay/releases/download/v1.3.0/com.rpiplay.airplay_1.3.0_all.ipk",
+ "ipkHash": {
+  "sha256": "63ce348cb68bb6b398d6cdfaaeb62db9ceca5695b0594108eee0ebf0b5f04f6a"
+ },
+ "ipkSize": 1959934
+}
