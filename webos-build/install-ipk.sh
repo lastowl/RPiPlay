@@ -41,6 +41,7 @@ fi
 echo "=== Installing $(basename "$IPK") on $TV ==="
 $SSH "cat > $REMOTE" < "$IPK"
 $SSH "cat > /media/developer/persist/startup.sh" < "$SCRIPT_DIR/startup.sh"
+$SSH "cat > /media/developer/persist/powerwatch.sh" < "$SCRIPT_DIR/powerwatch.sh"
 $SSH '/proc/1/root/bin/busybox chroot /proc/1/root /bin/sh -s' <<EOF
 luna-send -n 1 -w 3000 luna://com.webos.applicationManager/closeByAppId '{"id":"$APP_ID"}' < /dev/null > /dev/null 2>&1
 # Kill any supervisor regardless of where its copy lives (the new app files
