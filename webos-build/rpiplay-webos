@@ -1,0 +1,73 @@
+#!/bin/sh
+# rpiplay-webos - install and manage RPiPlay (AirPlay mirroring) on an LG webOS TV.
+#
+# Installed by the Homebrew tap (brew install lastowl/rpiplay/rpiplay-webos),
+# or run from a clone of the repo. Finds the scripts next to it, or in
+# ../libexec when installed by Homebrew, and the package in RPIPLAY_IPK, the
+# Homebrew share folder or webos-build/output/.
+set -e
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+if [ -f "$HERE/install-ipk.sh" ]; then
+    SCRIPTS=$HERE
+else
+    SCRIPTS=$HERE/../libexec/rpiplay-webos
+fi
+
+find_ipk() {
+    if [ -n "$RPIPLAY_IPK" ]; then echo "$RPIPLAY_IPK"; return; fi
+    for d in "$HERE/../share/rpiplay-webos" "$SCRIPTS/output"; do
+        f=$(ls "$d"/com.rpiplay.airplay_*_all.ipk 2>/dev/null | sort | tail -1)
+        [ -n "$f" ] && { echo "$f"; return; }
+    done
+    echo "no RPiPlay package found: set RPIPLAY_IPK to a downloaded .ipk" >&2
+    exit 1
+}
+
+usage() {
+    cat <<EOF
+usage: rpiplay-webos <command> ...
+
+  install <tv-ip> [ssh-key]   rooted TV: install the app, the boot start and
+                              the keep-awake loop, and start AirPlay
+  ipk                         print the package's path, to install it without
+                              root with your dev-mode tool (ares-install etc.),
+                              then open "AirPlay Mirror" on the TV
+  wake <tv-ip> <tv-mac>       wake the TV from standby (Wake-on-LAN; needs
+                              "Mobile TV On" in its network settings)
+  safety                      print what the rooted install changes on the
+                              TV, and how to undo each item
+
+Read "safety" before "install". Documentation:
+https://github.com/lastowl/RPiPlay/blob/webos-port/webos-build/INSTALL.md
+EOF
+}
+
+cmd=$1
+[ $# -gt 0 ] && shift
+case "$cmd" in
+    install)
+        [ -n "$1" ] || { usage; exit 1; }
+        exec "$SCRIPTS/install-ipk.sh" "$(find_ipk)" "$@"
+        ;;
+    ipk)
+        find_ipk
+        ;;
+    wake)
+        [ -n "$1" ] && [ -n "$2" ] || { usage; exit 1; }
+        exec "$SCRIPTS/wake-tv.sh" "$1" "$2" --wait
+        ;;
+    safety)
+        for f in "$SCRIPTS/SAFETY.md" "$HERE/../share/doc/rpiplay-webos/SAFETY.md"; do
+            [ -f "$f" ] && { cat "$f"; exit 0; }
+        done
+        echo "https://github.com/lastowl/RPiPlay/blob/webos-port/webos-build/SAFETY.md"
+        ;;
+    -h|--help|help)
+        usage
+        ;;
+    *)
+        usage
+        exit 1
+        ;;
+esac
