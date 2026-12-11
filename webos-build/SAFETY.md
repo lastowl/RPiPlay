@@ -1,0 +1,319 @@
+# What RPiPlay changes on your TV
+
+This page lists everything the webOS port writes, patches, starts or
+changes on an LG TV, and how to undo each item. Read it before you
+install. Each item names the script that makes the change, so you can
+check it against the source.
+
+**Status: not yet ready for general testing.** This has been run on one TV
+(LG 49UF850V, webOS 2.2.3). The install needs root and patches the dev-mode
+boot chain. See [TODO.md](TODO.md#beta-readiness-gate-before-any-other-persons-tv-runs-this)
+for the remaining gate items, including a no-root install mode.
+
+All commands below run **on the TV, as root, in the real root filesystem**
+(not inside the dev-mode jail). From the root ssh session:
+
+```sh
+/proc/1/root/bin/busybox chroot /proc/1/root /bin/sh
+```
+
+Short names used below:
+
+```sh
+APP=/media/developer/apps/usr/palm/applications/com.rpiplay.airplay
+P=/media/developer/persist
+SD=/media/cryptofs/apps/usr/palm/services/com.palmdts.devmode.service/start-devmode.sh
+PR=/var/luna/preferences
+```
+
+## Before you start: what this does not cover
+
+- **Rooting.** RPiPlay assumes root ssh is already in place. The root
+  method (for example [lg-webos2-root](https://github.com/lastowl/lg-webos2-root))
+  makes its own changes, such as `persist/autoroot.sh`, a towelroot
+  exploit binary and the `prisoner@:9922` ssh wrapper. Those belong to
+  that project; check its docs. `startup.sh` *runs* `persist/autoroot.sh`
+  at boot if it exists, but never installs it.
+- **Firmware.** Nothing here writes to LG's read-only partitions, the
+  firmware, NVRAM or the service menu.
+
+## 1. Installed by `install-ipk.sh` (and `tv-run.sh`)
+
+`install-ipk.sh` is the supported install. `tv-run.sh` is the developer
+equivalent: it copies the same files in place without an ipk and makes
+the same boot-chain changes.
+
+### 1.1 The app `com.rpiplay.airplay`
+
+| What | Where |
+|---|---|
+| Web app (player page, icon, clock page) | `$APP/` |
+| RPiPlay binary | `$APP/bin/rpiplay` |
+| Supervisor script | `$APP/rpiplay-start.sh` |
+
+Installed through the TV's own package manager
+(`luna://com.webos.appInstallService/dev/install`), the same route as any
+dev-mode app. Then `chmod 755` on the binary, the script and the app dir.
+
+**Undo:**
+
+```sh
+$APP/rpiplay-start.sh stop
+luna-send -n 1 -w 30000 luna://com.webos.appInstallService/dev/remove '{"id":"com.rpiplay.airplay"}'
+```
+
+### 1.2 Persistent scripts in `/media/developer/persist/`
+
+| File | Written by | Purpose |
+|---|---|---|
+| `startup.sh` | `install-ipk.sh`, `tv-run.sh` | Boot chain (section 2) |
+| `powerwatch.sh` | `install-ipk.sh` | Keep-awake loop (section 3.3) |
+| `powerwatch.log` | `powerwatch.sh` | One line per minute, trimmed at ~100 KB |
+| `devmode_token` | `startup.sh` | Copy of the dev-mode session token (section 2.2) |
+| `root_authorized_keys` | `startup.sh` | Copy of `/home/root/.ssh/authorized_keys` for the root sshd (section 3.1) |
+
+`install-ipk.sh` and `tv-run.sh` also delete `persist/rpiplay` and
+`persist/rpiplay-start.sh` (left over from installs before 1.1).
+
+**Undo** (do sections 2.1 and 2.2 first, or `startup.sh` puts things back
+at the next boot):
+
+```sh
+rm -f $P/startup.sh $P/powerwatch.sh $P/powerwatch.log $P/devmode_token $P/root_authorized_keys
+```
+
+`persist/ssh_host_rsa_key` is read but never created by RPiPlay; it comes
+with your root setup.
+
+## 2. Boot-chain changes (made by `startup.sh`)
+
+`startup.sh` runs once when installed and then on every boot. It
+re-applies everything in this section each time, and once more 150 s
+after boot, because the Dev Mode app sometimes re-extracts a clean copy of
+its files mid-boot. **Remove the hook (2.1) before undoing anything else.**
+
+### 2.1 Hook in LG's `start-devmode.sh`
+
+Three lines are inserted after line 1 of `$SD`, which upstart runs as root
+on every boot while dev mode is on:
+
+```sh
+# === RPIPLAY BOOT HOOK ===
+LD_PRELOAD="" nohup /media/developer/persist/startup.sh > /dev/null 2>&1 < /dev/null &
+# === END RPIPLAY HOOK ===
+```
+
+It also deletes an older `=== AUTOROOT BOOT HOOK ===` block if one is
+there, and sets the file to mode 700.
+
+**Undo:**
+
+```sh
+sed -i '/=== RPIPLAY BOOT HOOK ===/,/=== END RPIPLAY HOOK ===/d' $SD
+```
+
+### 2.2 Dev-mode session flag and session check
+
+Normally `$PR/devmode_enabled` is a file holding your dev-mode session
+token. When the session expires, LG's script deletes it, and the TV then
+wipes all of `/media/developer`, which removes every dev-mode app and file.
+To stop that, `startup.sh`:
+
+1. turns `$PR/devmode_enabled` into a **directory**, keeping the token
+   inside it as `$PR/devmode_enabled/token`
+2. copies the token to `persist/devmode_token` and edits one line of `$SD`
+   so LG's online session check reads the token from there:
+   `cat /var/luna/preferences/devmode_enabled);` becomes
+   `cat /media/developer/persist/devmode_token);`
+3. deletes `$PR/dc*` (LG's dev-mode reboot and session counters)
+
+The result is that dev mode no longer lapses on its own. LG's check still
+runs with your real token.
+
+**Undo**, in this order, after 2.1:
+
+```sh
+sed -i 's|cat /media/developer/persist/devmode_token);|cat /var/luna/preferences/devmode_enabled);|' $SD
+if [ -d $PR/devmode_enabled ]; then
+    tok=$(cat $PR/devmode_enabled/token 2>/dev/null)
+    rm -rf $PR/devmode_enabled
+    printf '%s' "$tok" > $PR/devmode_enabled
+fi
+```
+
+> **Warning:** if the token is empty or has expired, LG's next check fails
+> and the TV wipes `/media/developer` at the next boot. That is LG's normal
+> behaviour when dev mode expires: it removes all dev-mode apps, including
+> RPiPlay and the root setup. Open the Dev Mode app first to renew the
+> session if you want to keep other dev-mode apps.
+>
+> The `dc*` counters can't be restored. LG's service recreates them.
+
+### 2.3 SMP slot (developer experiment, inert by default)
+
+`startup.sh` has a guarded block that bind-mounts `persist/smpslot` over
+`/usr/palm/applications/blockbuster`. It only runs if
+`persist/smpslot/appinfo.json` exists, and **nothing in the install
+creates that file**. It was used for a direct-decoder experiment on the
+developer's TV. The mount is in RAM only and is gone after a reboot.
+
+**Undo:** `rm -rf $P/smpslot`, then reboot.
+
+## 3. Things running on the TV
+
+### 3.1 Root sshd on port 22 (`startup.sh`)
+
+`startup.sh` starts the OpenSSH server that ships with LG's Dev Mode
+service, **as root, on port 22, on all network interfaces**:
+
+- `PermitRootLogin=yes`, `PasswordAuthentication=no`: public-key login only
+- keys from `persist/root_authorized_keys`
+- `StrictModes=no`, `UsePrivilegeSeparation=no`, `PermitUserEnvironment=yes`
+- host key from `persist/ssh_host_rsa_key`
+
+Anyone whose public key is in `root_authorized_keys` has full root on the
+TV from your network. The sshd is restarted once, 150 s after boot (a
+workaround for a webOS quirk; see `startup.sh`).
+
+Runtime files, all in RAM and gone after power-off: `/tmp/openssh-run/`
+(the sshd copied to RAM), `/tmp/rpiplay_host_rsa_key`, `/var/run/sshd/`.
+It also creates `/home/root/.ssh/` (mode 700) if missing.
+
+**Undo:** remove the hook (2.1) and `root_authorized_keys` (1.2), then
+reboot. Or stop it now: `kill $(cat /var/run/sshd.pid)`. Doing that
+**ends your root ssh access** unless your root method provides another way in.
+
+### 3.2 RPiPlay and its supervisor (`rpiplay-start.sh`)
+
+Runs as root, outside the dev-mode jail (it needs `luna-send`). It
+restarts RPiPlay 2 s after any exit.
+
+| Port | Proto | Bound to | Purpose |
+|---|---|---|---|
+| 5353 | UDP | all interfaces | mDNS: advertises the AirPlay receiver under the TV's network name |
+| random | TCP | all interfaces | AirPlay control (RTSP) and mirroring data |
+| random | UDP | all interfaces | AirPlay timing, control and audio |
+| 7737 | TCP | 127.0.0.1 only | Player-page events (all interfaces in latency-test mode, 3.4) |
+| (5000) | UDP | sends to 127.0.0.1 | Video stream to the TV's own media pipeline |
+
+AirPlay 1 mirroring has **no PIN or password**: anyone on your network can
+mirror to the TV while RPiPlay runs, as with an Apple TV set to allow
+everyone.
+
+System calls it makes (`luna-send`):
+
+- `com.webos.applicationManager/launch` and `closeByAppId` for
+  `com.rpiplay.airplay`, to show and hide the player when a phone connects
+  and disconnects
+- `com.webos.settingsservice/getSystemSettings` (network `deviceName`),
+  read once at start for the AirPlay name
+- `com.webos.audio/getVolume`, `setVolume`, `setMuted`: **the iPhone's
+  volume slider sets the TV's master volume** during a mirroring session
+
+Runtime files, in RAM: `/tmp/rpiplay.log`, `/tmp/rpiplay-start.lock`,
+`/tmp/rpiplay_startup`, `/tmp/rpiplay_startup.lock`,
+`/tmp/rpiplay-startup.log`.
+
+**Undo:** `$APP/rpiplay-start.sh stop` stops everything until the next
+boot. Uninstalling the app (1.1) and the hook (2.1) makes it permanent.
+
+### 3.3 Keep-awake loop (`powerwatch.sh`)
+
+Every 60 s it sends:
+
+```sh
+luna-send -n 1 -w 3000 luna://com.webos.settingsservice/setSystemSettings '{"settings":{"autoPowerOff15Min":false}}'
+```
+
+That turns off LG's "power off after 15 minutes without remote input"
+setting, so the TV doesn't switch off during a long mirroring session.
+**It does not save your previous value.** The remote's power button
+still works normally.
+
+**Undo:**
+
+```sh
+kill $(cat /tmp/powerwatch.pid)
+rm -f $P/powerwatch.sh $P/powerwatch.log
+```
+
+Then turn auto-power-off back on in the TV's settings if you use it
+(General → Timers / Eco, depending on model), or:
+
+```sh
+luna-send -n 1 luna://com.webos.settingsservice/setSystemSettings '{"settings":{"autoPowerOff15Min":true}}'
+```
+
+### 3.4 Debug modes (only when you ask for them)
+
+These run only when you set an environment variable for `tv-run.sh`:
+
+- `RPIPLAY_LATENCY_TEST=1`: port 7737 listens on **all interfaces** and
+  serves a clock page and RPiPlay's clock to the LAN
+- `RPIPLAY_DUMP_DIR=<dir>`: writes the H.264 video after each rotation to
+  that directory (default suggestion `/tmp/rpdump`)
+- `RPIPLAY_NO_AUDIO=1`, `RPIPLAY_ARGS=...`: change RPiPlay's options only
+
+## 4. On your computer, not the TV
+
+- `install-ipk.sh` and `tv-run.sh` connect over ssh with legacy `ssh-rsa`
+  options (the TV's OpenSSH is old). These are passed per command and
+  don't change your ssh config.
+- If ssh doesn't answer, they run `wake-tv.sh`, which broadcasts a
+  Wake-on-LAN packet on UDP 9 and 7. It only works if you enabled
+  *Mobile TV On* in the TV's network settings; nothing turns that on for you.
+
+## 5. Developer tools: never run by the install
+
+These are in the repo for the developer's own TV. Don't run them unless
+you know what they do.
+
+- `snapshot.sh`: a forensics snapshot into `/tmp/snapshot-*.tgz`.
+  **It collects your Wi-Fi configuration (which can include the password)
+  and the TV browser's bookmarks.** Don't share its output.
+- `gop_probe.c`, `gop_transparent.c`: read and set graphics-plane
+  registers.
+- Direct-decoder (SMP) experiments, under `output/smp-poc/` and not in
+  git. **On 2026-10-31 these left the developer's TV unable to play any
+  video until it was unplugged from the mains** (see TODO.md, open issue
+  0). They talk to the same hardware mailbox the TV's own player uses,
+  which the dev-mode sandbox doesn't isolate. Only try them on a TV you
+  can afford to factory-reset.
+
+## 6. Full uninstall, in one go
+
+The sections above in the right order. **This exact sequence has not yet
+been run end to end on a TV.** Each step is the same as the undo above.
+
+```sh
+APP=/media/developer/apps/usr/palm/applications/com.rpiplay.airplay
+P=/media/developer/persist
+SD=/media/cryptofs/apps/usr/palm/services/com.palmdts.devmode.service/start-devmode.sh
+PR=/var/luna/preferences
+
+# stop RPiPlay and the keep-awake loop
+[ -x $APP/rpiplay-start.sh ] && $APP/rpiplay-start.sh stop
+kill $(cat /tmp/powerwatch.pid 2>/dev/null) 2>/dev/null
+
+# boot hook and session check (2.1, 2.2)
+sed -i '/=== RPIPLAY BOOT HOOK ===/,/=== END RPIPLAY HOOK ===/d' $SD
+sed -i 's|cat /media/developer/persist/devmode_token);|cat /var/luna/preferences/devmode_enabled);|' $SD
+if [ -d $PR/devmode_enabled ]; then
+    tok=$(cat $PR/devmode_enabled/token 2>/dev/null)
+    rm -rf $PR/devmode_enabled
+    printf '%s' "$tok" > $PR/devmode_enabled
+fi
+
+# the app and persistent files (1.1, 1.2, 2.3)
+luna-send -n 1 -w 30000 luna://com.webos.appInstallService/dev/remove '{"id":"com.rpiplay.airplay"}'
+rm -f $P/startup.sh $P/powerwatch.sh $P/powerwatch.log $P/devmode_token $P/root_authorized_keys
+rm -rf $P/smpslot
+
+# optional: turn auto-power-off back on (3.3)
+# luna-send -n 1 luna://com.webos.settingsservice/setSystemSettings '{"settings":{"autoPowerOff15Min":true}}'
+
+reboot
+```
+
+After the reboot, port 22 is closed (no RPiPlay sshd). Your root method's
+own access, if it has one, is unaffected.

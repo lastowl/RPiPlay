@@ -9,3 +9,6 @@
 /build
 /captures
 .externalNativeBuild
+
+# SMP experiment sandbox (see webos-build/TODO.md)
+/output/

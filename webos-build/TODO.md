@@ -231,8 +231,11 @@ variant and its error analysis): `webos-build/LATENCY-MEASUREMENTS.md`.
      (`.github/workflows/build-release.yml`) builds on tag `v<version>` and
      attaches the ipk; lastowl/RPiPlay releases page is live, INSTALL.md
      links it. Build inputs: TV sysroot on orphan branch `ci-sysroot`.
-   - Clean repo layout, build instructions.
-   - Remove leftovers: `gst_preload.c` unused; `HANDOVER-lite.md` partly wrong.
+   - ~~Clean repo layout, build instructions~~ done 2026-12-11: root
+     README.md is now the webOS port's front page (upstream's kept as
+     README.upstream.md); build and install steps live in INSTALL.md.
+   - ~~Remove leftovers~~ done 2026-12-11: `gst_preload.c` deleted;
+     `HANDOVER-lite.md` was already gone.
 
 3. **AirPlay 2 support** (added 2026-10-31 — the long-term item)
    - We speak AirPlay 1 (Classic): fine today — iOS still mirrors over it
@@ -276,7 +279,8 @@ variant and its error analysis): `webos-build/LATENCY-MEASUREMENTS.md`.
 Agreed 2026-10-31 after the wedge incident: no community/Reddit
 testing until all four rungs are done.
 
-1. **SAFETY.md** - exhaustive list of everything the app and
+1. ~~**SAFETY.md**~~ drafted 2026-12-11 (`webos-build/SAFETY.md`; the
+   full-uninstall sequence still needs one run on a TV) - exhaustive list of everything the app and
    `install-ipk.sh` write/patch on a TV (files, ports, luna calls,
    boot-chain hooks) with a one-command un-do for each. Written so a
    non-rooted stranger can audit it.

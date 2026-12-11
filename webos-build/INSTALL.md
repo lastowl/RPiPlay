@@ -5,6 +5,10 @@ AirPlay mirroring on your LG TV — no Apple TV, no Raspberry Pi.
 **Tested on:** LG 49UF850V (webOS 2.2.3). Should work on other rooted webOS
 2.x TVs. See [Compatibility](#compatibility) for other versions.
 
+**Before installing, read [SAFETY.md](SAFETY.md):** it lists everything the
+install changes on the TV (including a root ssh server and a patch to the
+dev-mode boot script) and how to undo each item.
+
 ## What you need
 
 - A rooted LG webOS TV with SSH access
@@ -51,7 +55,7 @@ If you only want to run it (no Docker, no building): download
 own with `./webos-build/build.sh && ./webos-build/package-app.sh`) and run:
 
 ```sh
-./webos-build/install-ipk.sh com.rpiplay.airplay_1.1.0_all.ipk 192.168.50.99
+./webos-build/install-ipk.sh com.rpiplay.airplay_<version>_all.ipk 192.168.50.99
 ```
 
 That one command installs the app and binary through the TV's package
@@ -64,10 +68,11 @@ RPiPlay right away. It needs the same root SSH access and key as above
 ### SSH key
 
 `tv-run.sh` expects the SSH key at `~/.ssh/uf850v_webos`. To use a different
-key, edit the `KEY=` line in `tv-run.sh` and `rpiplay-start.sh`.
+key, edit the `KEY=` line in `tv-run.sh`; `install-ipk.sh` takes the key path
+as its third argument.
 
-The TV's sshd is old (dropbear), so your SSH client needs legacy algorithm
-flags. `tv-run.sh` handles this, but if you SSH manually:
+The TV's sshd is an old OpenSSH (from LG's Dev Mode service), so your SSH
+client needs legacy algorithm flags. `tv-run.sh` handles this, but if you SSH manually:
 
 ```sh
 ssh -o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa \
@@ -150,9 +155,10 @@ than a trip to the remote. The UI sleep timer reads zero
 (`luna-send luna://com.webos.service.tv.time/setSleepTimeInfo
 '{"sleepTimeMinute":0}'`); the periodic power-offs are LG's panel-usage
 auto-off (`autoPowerOff15Min` in the Settings app), whose key no luna API
-on webOS 2.2 exposes — a root `dbus-monitor` watcher logging to
-`persist/powerwatch.log` is capturing the exact trigger for now. In the TV
-UI: General -> Timer -> *Sleep Timer* off, and if it still powers off by
+on webOS 2.2 exposes for reading. `install-ipk.sh` therefore installs
+`persist/powerwatch.sh`, which sets `autoPowerOff15Min` to off once a
+minute (see [SAFETY.md](SAFETY.md#33-keep-awake-loop-powerwatchsh)). In the
+TV UI: General -> Timer -> *Sleep Timer* off, and if it still powers off by
 itself after ~15 min of remote inactivity, turn off the auto-off there.
 
 `rpiplay-start.sh` (installed by the ipk) handles the respawn loop and
