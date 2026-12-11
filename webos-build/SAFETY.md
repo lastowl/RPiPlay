@@ -167,6 +167,25 @@ fi
 >
 > The `dc*` counters can't be restored. LG's service recreates them.
 
+### 2.3 Dev mode kept on indefinitely
+
+`startup.sh` creates an empty directory
+`/media/cryptofs/apps/usr/palm/applications/com.lgerp.appinstaller`.
+LG's `start-devmode.sh` checks for it: when it exists, LG skips the online
+session check, so dev mode never expires and the TV never wipes
+`/media/developer` for an expired session. It is LG's own exception for its
+installer app. Nothing else on the TV refers to that directory (checked on
+the 49UF850V). The Dev Mode app then shows no remaining time.
+
+**Undo** (after removing the hook, 2.1):
+
+```sh
+rmdir /media/cryptofs/apps/usr/palm/applications/com.lgerp.appinstaller
+```
+
+After that, the dev-mode session expires normally again: renew it in the
+Dev Mode app or LG wipes all dev-mode apps at the next boot after expiry.
+
 ## 3. Things running on the TV
 
 ### 3.1 Root sshd on port 22 (`startup.sh`)
@@ -326,6 +345,7 @@ fi
 luna-send -n 1 -w 30000 luna://com.webos.appInstallService/dev/remove '{"id":"com.rpiplay.airplay"}'
 rm -f $P/startup.sh $P/powerwatch.sh $P/powerwatch.log $P/devmode_token $P/root_authorized_keys
 rm -rf $P/smpslot
+rmdir /media/cryptofs/apps/usr/palm/applications/com.lgerp.appinstaller 2>/dev/null   # 2.3: session expires normally again
 sleep 5; [ -d $APP ] && echo "app still present: run the dev/remove line again"
 
 # optional: turn auto-power-off back on (3.3)

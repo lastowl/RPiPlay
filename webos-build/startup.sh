@@ -91,6 +91,18 @@ if [ -f "$PREFS/devmode_enabled" ] && [ -f "$TOKEN_FILE" ]; then
 fi
 rm -f "$PREFS"/dc* 2>/dev/null    # devmode reboot/session counters
 
+# --- dev mode never expires ------------------------------------------------------
+# start-devmode.sh skips LG's online session check entirely when LG's own
+# installer app dir exists ("If LGERP app (com.lgerp.appinstaller) is
+# installed, devmode should be kept"). Without this an EXPIRED session still
+# gets devmode_enabled rm -rf'd (directory or not) and /media/developer
+# wiped at the next boot. An empty dir is enough; it survives the Dev Mode
+# app re-extracting a pristine start-devmode.sh. Remove: rmdir it.
+LGERP_DIR=/media/cryptofs/apps/usr/palm/applications/com.lgerp.appinstaller
+if [ ! -d "$LGERP_DIR" ]; then
+    mkdir -p "$LGERP_DIR" && log "LGERP keep-devmode dir created" || log "LGERP dir FAILED"
+fi
+
 # --- patch + self-heal start-devmode.sh ---------------------------------------
 patch_start_devmode() {
     [ -f "$START_DEVMODE" ] || return 0
