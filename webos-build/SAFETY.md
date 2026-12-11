@@ -249,10 +249,14 @@ boot. Uninstalling the app (1.1) and the hook (2.1) makes it permanent.
 Every 60 s it sends:
 
 ```sh
+luna-send -n 1 -w 3000 luna://com.webos.settingsservice/setSystemSettings '{"category":"time","settings":{"autoOff15Min":"off"}}'
 luna-send -n 1 -w 3000 luna://com.webos.settingsservice/setSystemSettings '{"settings":{"autoPowerOff15Min":false}}'
 ```
 
-That turns off LG's "power off after 15 minutes without remote input"
+The first is the setting webOS 2.2 actually reads. The second is the
+key earlier versions wrote by mistake; it has no effect on this TV and
+is kept only so older installs and this one leave the same traces.
+Together they turn off LG's "power off after 15 minutes without remote input"
 setting, so the TV doesn't switch off during a long mirroring session.
 **It does not save your previous value.** The remote's power button
 still works normally.
@@ -268,8 +272,11 @@ Then turn auto-power-off back on in the TV's settings if you use it
 (General → Timers / Eco, depending on model), or:
 
 ```sh
-luna-send -n 1 luna://com.webos.settingsservice/setSystemSettings '{"settings":{"autoPowerOff15Min":true}}'
+luna-send -n 1 luna://com.webos.settingsservice/setSystemSettings '{"category":"time","settings":{"autoOff15Min":"on"}}'
 ```
+
+(Versions before 2026-12-11 also wrote a top-level `autoPowerOff15Min`
+key. It does nothing on webOS 2.2, so it needs no undo.)
 
 ### 3.4 Debug modes (only when you ask for them)
 
