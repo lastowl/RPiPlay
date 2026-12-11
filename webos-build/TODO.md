@@ -222,6 +222,42 @@ variant and its error analysis): `webos-build/LATENCY-MEASUREMENTS.md`.
      any webOS 3.5+ panel**, where Homebrew runs native apps properly
      and the same sample should just display.
 
+1b. **No-root mode: probe results** (2026-12-11, UF850V, webOS 2.2.3)
+   Goal: one package that runs both ways - rooted (today's path, boot
+   autostart) and plain dev mode (no root, no boot hook). Probe app on the
+   `experiments` branch (`webos-build/probes/noroot-probe`). Findings:
+   - The ssh "prisoner" shell (:9922) has NO bus access at all (every
+     `/var/run/ls2` socket is root 0600; `luna-send-pub` silently does
+     nothing). Real dev-mode apps do, through WebAppMgr / the JS service
+     launcher, so test from an installed app, not from ssh.
+   - From the web page AND from a node JS service in the package:
+     `com.webos.audio` getVolume / setVolume / setMuted all work, so the
+     iPhone volume slider can work without root.
+   - TV network name is denied without root
+     (`settingsservice/getSystemSettings` deviceName: "Access denied";
+     systemservice getPreferences returns nothing). Fallback: a name the
+     user sets in the app, default "LG TV" (or the model name).
+   - JS service (node 0.10, `webos-service`) runs as uid prisoner, no
+     capabilities, `child_process` works. It sees only its own package, so
+     the rpiplay binary must ship inside the service directory.
+   - **The bundled rpiplay started from the service is discoverable**:
+     "Probe TV" appeared in AirPlay browsing from the Mac; GStreamer init
+     and the mux pipeline came up inside the sandbox.
+   - The service can `applicationManager/launch` the player app, so the
+     player can still pop up when a phone connects.
+   - Not yet proven: a full mirroring session in sandbox mode (the player
+     page receiving the stream from a non-root rpiplay). Expected to work
+     (UDP over 127.0.0.1, the page is the same), but test it.
+   - appinfo.json needs `"icon"`: without it the app installs but webOS 2.2
+     never registers it.
+   Proposed shape: rpiplay gets a "helper" mode in which, instead of
+   popen("luna-send ..."), it writes one-line requests (launch, close,
+   volume, mute) to stdout; the JS service parses them and makes the bus
+   calls. The service starts/stops rpiplay while the app (or service) is
+   alive; no boot autostart in this mode (dev mode can't). Rooted installs
+   keep today's path unchanged; `rpiplay-start.sh` keeps calling luna-send
+   directly. Same binary, chosen by flag.
+
 2. **Packaging for others**
    - ~~Prebuilt ipk + binary~~ done (v1.1.0): the ipk bundles app + binary
      (`bin/rpiplay`) + `rpiplay-start.sh`; `install-ipk.sh` installs, chmods,
