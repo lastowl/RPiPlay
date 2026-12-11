@@ -1,0 +1,9 @@
+{
+    "id": "com.rpiplay.probe",
+    "version": "0.0.3",
+    "vendor": "RPiPlay",
+    "type": "web",
+    "main": "index.html",
+    "title": "RPiPlay probe",
+    "icon": "icon.png"
+}

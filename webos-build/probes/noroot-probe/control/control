@@ -1,0 +1,9 @@
+Package: com.rpiplay.probe
+Version: 0.0.3
+Section: misc
+Priority: optional
+Architecture: all
+Installed-Size: 1
+Description: RPiPlay no-root probe
+webOS-Package-Format-Version: 2
+webOS-Packager-Version: x

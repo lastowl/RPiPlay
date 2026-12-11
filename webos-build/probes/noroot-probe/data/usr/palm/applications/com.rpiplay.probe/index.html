@@ -1,0 +1,41 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>probe</title>
+<style>body{background:#111;color:#eee;font:22px monospace;padding:30px;white-space:pre-wrap}</style></head><body><div id="o">RPiPlay no-root probe running...
+</div><script>
+var out = document.getElementById("o"), seq = 0;
+function report(tag, obj) {
+    var s = tag + " " + (typeof obj === "string" ? obj : JSON.stringify(obj));
+    out.textContent += s + "\n";
+    for (var i = 0; i < s.length; i += 900) {
+        new Image().src = "http://127.0.0.1:7737/PROBE" + (seq++) + " " + encodeURIComponent(s.substr(i, 900)) + "?" + Date.now();
+    }
+}
+function call(uri, params, cb, tmo) {
+    var b;
+    try { b = new PalmServiceBridge(); } catch (e) { report(uri, "NO BRIDGE " + e); cb && cb(null); return; }
+    var done = false;
+    b.onservicecallback = function (r) {
+        if (done) return; done = true;
+        var j; try { j = JSON.parse(r); } catch (e) { j = r; }
+        cb && cb(j);
+    };
+    b.call(uri, JSON.stringify(params));
+    setTimeout(function () { if (!done) { done = true; report(uri, "TIMEOUT"); cb && cb(null); } }, tmo || 8000);
+    window["_b" + Math.random()] = b;   // keep the bridge alive
+}
+var BIN = "/media/developer/apps/usr/palm/applications/com.rpiplay.airplay/bin/rpiplay";
+var steps = [
+  function (n) { call("luna://com.webos.settingsservice/getSystemSettings", {category: "network", keys: ["deviceName"]}, function (r) { report("PAGE deviceName", r); n(); }); },
+  function (n) { call("luna://com.webos.audio/getVolume", {}, function (r) { report("PAGE getVolume", r);
+        var v = r && (r.volume !== undefined ? r.volume : (r.volumeStatus && r.volumeStatus.volume));
+        if (v === undefined) return n();
+        call("luna://com.webos.audio/setVolume", {volume: v}, function (r2) { report("PAGE setVolume(same " + v + ")", r2); n(); }); }); },
+  function (n) { call("luna://com.webos.audio/setMuted", {muted: false}, function (r) { report("PAGE setMuted(false)", r); n(); }); },
+  function (n) { call("luna://com.webos.applicationManager/running", {}, function (r) { report("PAGE appmgr/running", r ? (r.returnValue + " " + (r.errorText || "ok")) : r); n(); }); },
+  function (n) { call("luna://com.rpiplay.probe.service/run", {cmd: "id; cat /proc/self/status | grep -i -E 'cap(eff|bnd)'; ls -la " + BIN + "; " + BIN + " -h 2>&1 | head -1; ls /var/run/ls2 | head -2"}, function (r) { report("SVC run", r); n(); }); },
+  function (n) { call("luna://com.rpiplay.probe.service/bus", {}, function (r) { report("SVC bus", r); n(); }); },
+  function (n) { call("luna://com.rpiplay.probe.service/more", {}, function (r) { report("SVC more", r); n(); }); },
+  function (n) { report("AIRPLAY", "starting 20 s"); call("luna://com.rpiplay.probe.service/airplay", {}, function (r) { report("SVC airplay", r); n(); }, 30000); },
+  function (n) { report("DONE", "all steps"); }
+];
+if (window.PalmSystem && /again/.test(PalmSystem.launchParams || "")) { report("RELAUNCH", PalmSystem.launchParams); } else (function next(i) { if (i < steps.length) steps[i](function () { next(i + 1); }); })(0);
+</script></body></html>

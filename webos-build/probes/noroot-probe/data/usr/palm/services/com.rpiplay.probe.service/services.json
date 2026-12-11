@@ -1,0 +1,1 @@
+{ "id": "com.rpiplay.probe.service", "description": "RPiPlay probe", "services": [ { "name": "com.rpiplay.probe.service", "description": "RPiPlay probe", "commands": [ { "name": "run", "public": true }, { "name": "bus", "public": true }, { "name": "airplay", "public": true }, { "name": "more", "public": true } ] } ] }
