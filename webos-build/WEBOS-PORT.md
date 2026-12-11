@@ -586,6 +586,4 @@ the replay path without rotating.
 | `rpiplay-start.sh` | Boot supervisor (respawn loop, TV name lookup) |
 | `app/index.html` | Player web app (Miracast video, event reporting, clock overlay) |
 | `app/clock.html` | Clock page for the latency test (phone mirrors this) |
-| `gop_probe.c` | GOP layer inspector (debug tool) |
-| `gop_transparent.c` | GOP alpha/colourkey setter (debug tool) |
 | `TODO.md` | Current status, open issues, research |

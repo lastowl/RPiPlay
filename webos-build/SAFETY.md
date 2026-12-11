@@ -149,16 +149,6 @@ fi
 >
 > The `dc*` counters can't be restored. LG's service recreates them.
 
-### 2.3 SMP slot (developer experiment, inert by default)
-
-`startup.sh` has a guarded block that bind-mounts `persist/smpslot` over
-`/usr/palm/applications/blockbuster`. It only runs if
-`persist/smpslot/appinfo.json` exists, and **nothing in the install
-creates that file**. It was used for a direct-decoder experiment on the
-developer's TV. The mount is in RAM only and is gone after a reboot.
-
-**Undo:** `rm -rf $P/smpslot`, then reboot.
-
 ## 3. Things running on the TV
 
 ### 3.1 Root sshd on port 22 (`startup.sh`)
@@ -265,18 +255,20 @@ These run only when you set an environment variable for `tv-run.sh`:
 
 ## 5. Developer tools: never run by the install
 
-These are in the repo for the developer's own TV. Don't run them unless
-you know what they do.
+Don't run these unless you know what they do.
 
 - `snapshot.sh`: a forensics snapshot into `/tmp/snapshot-*.tgz`.
   **It collects your Wi-Fi configuration (which can include the password)
   and the TV browser's bookmarks.** Don't share its output.
-- `gop_probe.c`, `gop_transparent.c`: read and set graphics-plane
-  registers.
-- Direct-decoder (SMP) experiments, under `output/smp-poc/` and not in
-  git. **On 2026-10-31 these left the developer's TV unable to play any
-  video until it was unplugged from the mains** (see TODO.md, open issue
-  0). They talk to the same hardware mailbox the TV's own player uses,
+- Experiments live on the separate `experiments` branch, not here:
+  graphics-plane register tools (`gop_probe.c`, `gop_transparent.c`), the
+  wedge forensics, and the direct-decoder (SMP) boot slot. Older installs
+  from that branch's `startup.sh` may bind-mount `persist/smpslot` at boot
+  if that folder exists; `rm -rf /media/developer/persist/smpslot` and a
+  reboot remove it.
+- Direct-decoder (SMP) experiments: **on 2026-10-31 these left the
+  developer's TV unable to play any video until it was unplugged from the
+  mains** (see TODO.md, open issue 0). They talk to the same hardware mailbox the TV's own player uses,
   which the dev-mode sandbox doesn't isolate. Only try them on a TV you
   can afford to factory-reset.
 
@@ -304,7 +296,7 @@ if [ -d $PR/devmode_enabled ]; then
     printf '%s' "$tok" > $PR/devmode_enabled
 fi
 
-# the app and persistent files (1.1, 1.2, 2.3)
+# the app and persistent files (1.1, 1.2; smpslot only exists on experiment TVs)
 luna-send -n 1 -w 30000 luna://com.webos.appInstallService/dev/remove '{"id":"com.rpiplay.airplay"}'
 rm -f $P/startup.sh $P/powerwatch.sh $P/powerwatch.log $P/devmode_token $P/root_authorized_keys
 rm -rf $P/smpslot
