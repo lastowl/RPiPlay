@@ -281,6 +281,17 @@ These run only when you set an environment variable for `tv-run.sh`:
   that directory (default suggestion `/tmp/rpdump`)
 - `RPIPLAY_NO_AUDIO=1`, `RPIPLAY_ARGS=...`: change RPiPlay's options only
 
+### 3.5 Homebrew-style boot scripts
+
+At the end of each boot, `startup.sh` runs every executable script in
+`/var/lib/webosbrew/init.d/` (the folder the Homebrew Channel normally
+runs), each detached in the background. RPiPlay installs nothing there; it
+is for tools such as Glasshouse that expect the Homebrew Channel. If the
+folder doesn't exist, nothing happens.
+
+**Undo:** remove the scripts you don't want from that folder, or remove the
+hook (2.1).
+
 ## 4. On your computer, not the TV
 
 - `install-ipk.sh` and `tv-run.sh` connect over ssh with legacy `ssh-rsa`

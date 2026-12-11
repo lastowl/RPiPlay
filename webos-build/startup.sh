@@ -272,6 +272,19 @@ if [ -f "$PERSIST/powerwatch.sh" ]; then
     log "powerwatch launched"
 fi
 
+# Homebrew-Channel-style boot scripts (e.g. Glasshouse's 50-tvweb): HBChannel
+# runs /var/lib/webosbrew/init.d at boot; this TV has no HBChannel, so do it
+# here. Each script backgrounds itself or exits quickly; run them detached
+# so a slow one can never hold up the rest of the chain.
+if [ -d /var/lib/webosbrew/init.d ]; then
+    for f in /var/lib/webosbrew/init.d/*; do
+        case "${f##*/}" in .*|*~) continue ;; esac
+        [ -f "$f" ] && [ -x "$f" ] || continue
+        nohup sh "$f" >/dev/null 2>&1 </dev/null &
+        log "init.d: started ${f##*/}"
+    done
+fi
+
 log "done"
 
 # --- late maintenance -------------------------------------------------------------
