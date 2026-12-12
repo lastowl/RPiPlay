@@ -21,6 +21,22 @@ html, body {
     background: transparent;
 }
 #status small { display: block; font-size: 28px; color: #bbb; margin-top: 18px; }
+#pin {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 900px;
+    margin: -190px 0 0 -450px;
+    padding: 40px 0;
+    text-align: center;
+    color: #fff;
+    font: 40px sans-serif;
+    background: rgba(20, 24, 40, 0.92);
+    border-radius: 24px;
+    z-index: 10;
+}
+#pin b { display: block; font-size: 150px; letter-spacing: 40px; margin: 20px 0 10px 40px; }
+#pin small { display: block; font-size: 28px; color: #bbb; }
 video {
     position: absolute;
     left: 0;
@@ -125,6 +141,10 @@ var SERVICE = "luna://com.rpiplay.airplay.service/";
 var serviceBridges = [];
 
 function callService(method, params, done) {
+    callLuna(SERVICE + method, params, done);
+}
+
+function callLuna(uri, params, done) {
     if (typeof PalmServiceBridge === "undefined") return done && done(null);
     var bridge = new PalmServiceBridge();
     serviceBridges.push(bridge);    // kept, or the reply is dropped with it
@@ -134,8 +154,27 @@ function callService(method, params, done) {
         try { r = JSON.parse(text); } catch (e) {}
         if (done) done(r);
     };
-    bridge.call(SERVICE + method, JSON.stringify(params || {}));
+    bridge.call(uri, JSON.stringify(params || {}));
 }
+
+/* Screen-off standby: the panel goes off and AirPlay stays on. A phone
+ * connecting, or any remote key, brings the picture back. */
+function screenOff() {
+    callLuna("luna://com.webos.service.tvpower/power/turnOffScreen", {}, function (r) {
+        if (r && r.returnValue) return;
+        var el = document.getElementById("status");
+        if (el) el.innerHTML = "The screen could not be turned off<small>" +
+            ((r && r.errorText) || "No answer from the TV's power service.") + "</small>";
+    });
+}
+
+document.addEventListener("keydown", function (e) {
+    /* OK on the remote, only on the status page (not over a mirrored screen) */
+    if (e.keyCode === 13 && document.getElementById("status") && !document.getElementById("player")) {
+        e.preventDefault();
+        screenOff();
+    }
+}, true);
 
 function airplayName() {
     try { return localStorage.getItem("airplayName") || "LG TV"; } catch (e) { return "LG TV"; }
@@ -151,6 +190,7 @@ function showStatus(r) {
         document.body.style.background = "#000";
     }
     var line, more = "Start Screen Mirroring on an iPhone, iPad or Mac.";
+    var standby = "<small>Press OK to turn the screen off: AirPlay stays on and turns it back on.</small>";
     if (!r || !r.returnValue) {
         line = "AirPlay could not be started";
         more = r && r.errorText ? r.errorText : "The app's service did not answer.";
@@ -162,11 +202,16 @@ function showStatus(r) {
     } else {
         line = "AirPlay is starting\u2026";
     }
-    el.innerHTML = line + "<small>" + more + "</small>";
+    el.innerHTML = line + "<small>" + more + "</small>" + (r && r.returnValue ? standby : "");
+}
+
+/* AirPlay password without root: "random", a fixed one, or "" for none. */
+function airplayPin() {
+    try { return localStorage.getItem("airplayPin") || ""; } catch (e) { return ""; }
 }
 
 function startAirplay(manual) {
-    callService("start", { name: airplayName() }, function (r) {
+    callService("start", { name: airplayName(), pin: airplayPin() }, function (r) {
         if (manual) showStatus(r);
     });
 }
@@ -184,7 +229,40 @@ function launchParams() {
     }
 }
 
+/* {"pin":"1234"}: an iPhone asked to mirror and must enter this code as the
+ * AirPlay password. {"pin":""}: it was accepted, or the session ended. The
+ * player underneath, if any, keeps running. */
+var pinTimer = null;
+function hidePin() {
+    var el = document.getElementById("pin");
+    if (pinTimer) { clearTimeout(pinTimer); pinTimer = null; }
+    if (el) el.parentNode.removeChild(el);
+}
+
+function showPin(code) {
+    hidePin();
+    if (!code) {
+        /* opened only to show the code: nothing else to show */
+        if (!document.getElementById("player") && !document.getElementById("status")) window.close();
+        return;
+    }
+    var el = document.getElementById("pin");
+    if (!el) {
+        el = document.createElement("div");
+        el.id = "pin";
+        document.body.appendChild(el);
+    }
+    el.innerHTML = "AirPlay code<b>" + code + "</b><small>Enter it on your iPhone or iPad</small>";
+    /* iOS gives up after a minute or two; don't leave the code up for good */
+    pinTimer = setTimeout(function () { showPin(""); }, 120000);
+}
+
 function startPlayer() {
+    var lp = launchParams();
+    if (typeof lp.pin === "string") {
+        showPin(lp.pin);
+        return;
+    }
     /* Without root RPiPlay cannot close this app (closeByAppId is private),
      * so at the end of a session it relaunches it with "close". */
     if (launchParams().close) {
@@ -202,6 +280,7 @@ function startPlayer() {
         st.parentNode.removeChild(st);
         document.body.style.background = "transparent";
     }
+    hidePin();
     var p = readParams();
     var old = document.getElementById("player");
     if (old) {

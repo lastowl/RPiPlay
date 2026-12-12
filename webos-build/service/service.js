@@ -28,6 +28,7 @@ var service = new Service(SERVICE_ID);
 var child = null;
 var wanted = false;         // start was asked for and stop was not
 var name = DEFAULT_NAME;
+var pin = '';           /* RPIPLAY_PIN: '' none, 'random', or a fixed password */
 var log = [];
 var calls = 0;
 var keepAlive = null;
@@ -104,6 +105,7 @@ function spawnRpiplay() {
     var env = {};
     for (var k in process.env) env[k] = process.env[k];
     env.RPIPLAY_BUS_FD = '3';
+    if (pin) env.RPIPLAY_PIN = pin; else delete env.RPIPLAY_PIN;
     note('starting rpiplay as "' + name + '"');
     var p;
     try {
@@ -141,6 +143,11 @@ function status() {
 service.register('start', function (message) {
     var asked = message.payload && message.payload.name;
     if (typeof asked === 'string' && asked.trim()) name = asked.trim().slice(0, 63);
+    var askedPin = message.payload && message.payload.pin;
+    if (typeof askedPin === 'string' && /^(random|[A-Za-z0-9]{0,32})$/.test(askedPin)) {
+        if (askedPin !== pin && child) child.kill();   /* restarts with the new setting */
+        pin = askedPin;
+    }
     if (rootedRpiplay()) return message.respond(status());
     wanted = true;
     holdOpen();

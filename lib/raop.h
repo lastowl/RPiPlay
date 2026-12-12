@@ -48,6 +48,8 @@ struct raop_callbacks_s {
     void  (*audio_set_coverart)(void *cls, const void *buffer, int buflen);
     void  (*audio_remote_control_id)(void *cls, const char *dacp_id, const char *active_remote_header);
     void  (*audio_set_progress)(void *cls, unsigned int start, unsigned int curr, unsigned int end);
+    /* AirPlay password in "random" mode: show this code, or hide it (NULL) */
+    void  (*display_pin)(void *cls, const char *pin);
 };
 typedef struct raop_callbacks_s raop_callbacks_t;
 
@@ -56,6 +58,10 @@ RAOP_API raop_t *raop_init(int max_clients, raop_callbacks_t *callbacks);
 RAOP_API void raop_set_log_level(raop_t *raop, int level);
 RAOP_API void raop_set_log_callback(raop_t *raop, raop_log_callback_t callback, void *cls);
 RAOP_API void raop_set_port(raop_t *raop, unsigned short port);
+/* NULL or "": no password. "random": a new 4-digit code for each session,
+ * shown through display_pin. Anything else: that fixed password. Advertise
+ * it with dnssd_set_password_required(). */
+RAOP_API void raop_set_password(raop_t *raop, const char *password);
 RAOP_API unsigned short raop_get_port(raop_t *raop);
 RAOP_API void *raop_get_callback_cls(raop_t *raop);
 RAOP_API int raop_start(raop_t *raop, unsigned short *port);

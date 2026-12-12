@@ -19,6 +19,7 @@
 
 #include <stddef.h>
 #include <cstring>
+#include <cstdlib>
 #include <signal.h>
 #include <unistd.h>
 #include <string>
@@ -356,6 +357,15 @@ extern "C" float audio_get_volume(void *cls) {
     return 0.0f;
 }
 
+/* Provided by a renderer that can put the code on screen (webOS: the player
+ * page); without one the code only goes to the log. */
+extern "C" void webos_show_pin(const char *pin) __attribute__((weak));
+
+extern "C" void display_pin(void *cls, const char *pin) {
+    if (pin) LOGI("AirPlay code: %s", pin);
+    if (webos_show_pin) webos_show_pin(pin);
+}
+
 extern "C" void log_callback(void *cls, int level, const char *msg) {
     switch (level) {
         case LOGGER_DEBUG: {
@@ -392,6 +402,12 @@ int start_server(std::vector<char> hw_addr, std::string name, bool debug_log,
     raop_cbs.video_flush = video_flush;
     raop_cbs.audio_set_volume = audio_set_volume;
     raop_cbs.audio_get_volume = audio_get_volume;
+    raop_cbs.display_pin = display_pin;
+
+    /* RPIPLAY_PIN: unset or empty for none, "random" for a new code on the
+     * TV for each session, or a fixed password. */
+    const char *pin = getenv("RPIPLAY_PIN");
+    if (pin && !*pin) pin = NULL;
 
     raop = raop_init(10, &raop_cbs);
     if (raop == NULL) {
@@ -401,6 +417,8 @@ int start_server(std::vector<char> hw_addr, std::string name, bool debug_log,
 
     raop_set_log_callback(raop, log_callback, NULL);
     raop_set_log_level(raop, debug_log ? RAOP_LOG_DEBUG : LOGGER_INFO);
+    raop_set_password(raop, pin);
+    if (pin) LOGI("AirPlay password: %s", strcmp(pin, "random") ? "fixed" : "a new code on the TV for each session");
 
     render_logger = logger_init();
     logger_set_callback(render_logger, log_callback, NULL);
@@ -436,6 +454,7 @@ int start_server(std::vector<char> hw_addr, std::string name, bool debug_log,
     }
 
     raop_set_dnssd(raop, dnssd);
+    dnssd_set_password_required(dnssd, pin != NULL);
 
     dnssd_register_raop(dnssd, port);
     dnssd_register_airplay(dnssd, port + 1);

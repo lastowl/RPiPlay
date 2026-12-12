@@ -70,6 +70,17 @@ done
 [ -n "$name" ] || name="LG TV"
 echo "AirPlay name: $name"
 
+# Settings: /media/developer/persist/rpiplay.conf, one key=value per line.
+#   pin=random   a new 4-digit code on the TV for each session
+#   pin=1234     a fixed AirPlay password (letters and digits)
+# Read as data, never run.
+CONF=/media/developer/persist/rpiplay.conf
+pin=$(sed -n 's/^pin=\([A-Za-z0-9]*\)[[:space:]]*$/\1/p' "$CONF" 2>/dev/null | tail -1)
+if [ -n "$pin" ]; then
+    export RPIPLAY_PIN="$pin"
+    echo "AirPlay password: on"
+fi
+
 : > $LOG
 (
     trap 'exit 0' TERM

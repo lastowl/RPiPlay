@@ -193,6 +193,50 @@ static void luna_send(const char *uri, const char *payload) {
     fflush(stdout);
 }
 
+/*
+ * Screen-off standby: the TV runs with the panel off (tvpower's "Screen Off",
+ * from the app's OK button or LG's own setting) and AirPlay stays on. A phone
+ * connecting turns the screen on; when the last connection closes, a screen
+ * that was off before goes off again.
+ */
+static int screen_woken;    /* this session turned the screen on */
+
+static int screen_is_off(void) {
+    char out[256];
+    if (!webos_bus_call("luna://com.webos.service.tvpower/power/getPowerState", "{}", out, sizeof(out), 3000))
+        return 0;
+    /* "Screen Off" on webOS 2; "ScreenOff"-style spellings elsewhere */
+    return strstr(out, "\"Screen Off\"") || strstr(out, "\"ScreenOff\"") || strstr(out, "\"Screen_Off\"");
+}
+
+static void wake_screen(void) {
+    if (screen_woken || !screen_is_off()) return;
+    luna_send("luna://com.webos.service.tvpower/power/turnOnScreen", "{}");
+    screen_woken = 1;
+}
+
+static void restore_screen(void) {
+    if (!screen_woken) return;
+    screen_woken = 0;
+    luna_send("luna://com.webos.service.tvpower/power/turnOffScreen", "{}");
+}
+
+/* AirPlay password in "random" mode (rpiplay.cpp display_pin): the player
+ * page shows the code over whatever is on screen; NULL hides it. A launch
+ * also turns the screen on, so the code is seen even from screen-off. */
+void webos_show_pin(const char *pin) {
+    char payload[128];
+    int ok = 1;
+    if (pin) {
+        for (const char *c = pin; *c; c++)
+            if (*c < '0' || *c > '9') ok = 0;
+    }
+    snprintf(payload, sizeof(payload), "{\"id\":\"" APP_ID "\",\"params\":{\"pin\":\"%s\"}}",
+             pin && ok ? pin : "");
+    if (pin && ok) wake_screen();
+    luna_send("luna://com.webos.applicationManager/launch", payload);
+}
+
 static void launch_app(video_renderer_webos_t *r) {
     char payload[256];
     if (!r->width) {
@@ -930,6 +974,7 @@ void video_renderer_webos_update_background(video_renderer_t *renderer, int type
     if (type > 0) {
         r->connections++;
         if (!r->app_launched) {
+            wake_screen();
             launch_app(r);
             pthread_mutex_unlock(&r->lock);
 
@@ -953,6 +998,7 @@ void video_renderer_webos_update_background(video_renderer_t *renderer, int type
         r->connections--;
         if (r->connections == 0) {
             if (r->app_launched) close_app(r);
+            restore_screen();
             gop_clear(r);
             audio_renderer_webos_session_end();
             r->stream_width = r->stream_height = 0;

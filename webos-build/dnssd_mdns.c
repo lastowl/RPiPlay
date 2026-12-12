@@ -299,6 +299,7 @@ struct dnssd_s {
     DNSServiceRef airplay_service;
     char *name;
     int name_len;
+    int password_required;      /* pw=true, sf=0x84 (dnssd_set_password_required) */
     char *hw_addr;
     int hw_addr_len;
 };
@@ -413,9 +414,18 @@ static void service_deallocate(DNSServiceRef ref) {
     free(ref);
 }
 
+void
+dnssd_set_password_required(dnssd_t *dnssd, int required)
+{
+    dnssd->password_required = required ? 1 : 0;
+}
+
 int
 dnssd_register_raop(dnssd_t *dnssd, unsigned short port)
 {
+    /* sf 0x84: "password required" as UxPlay advertises it (0x4 without) */
+    const char *pw = dnssd->password_required ? "true" : "false";
+    const char *sf = dnssd->password_required ? "0x84" : RAOP_SF;
     char servname[MAX_SERVNAME];
 
     assert(dnssd);
@@ -430,13 +440,13 @@ dnssd_register_raop(dnssd_t *dnssd, unsigned short port)
     txt_record_set_value(&dnssd->raop_record, "am", strlen(GLOBAL_MODEL), GLOBAL_MODEL);
     txt_record_set_value(&dnssd->raop_record, "md", strlen(RAOP_MD), RAOP_MD);
     txt_record_set_value(&dnssd->raop_record, "rhd", strlen(RAOP_RHD), RAOP_RHD);
-    txt_record_set_value(&dnssd->raop_record, "pw", strlen("false"), "false");
+    txt_record_set_value(&dnssd->raop_record, "pw", strlen(pw), pw);
     txt_record_set_value(&dnssd->raop_record, "sr", strlen(RAOP_SR), RAOP_SR);
     txt_record_set_value(&dnssd->raop_record, "ss", strlen(RAOP_SS), RAOP_SS);
     txt_record_set_value(&dnssd->raop_record, "sv", strlen(RAOP_SV), RAOP_SV);
     txt_record_set_value(&dnssd->raop_record, "tp", strlen(RAOP_TP), RAOP_TP);
     txt_record_set_value(&dnssd->raop_record, "txtvers", strlen(RAOP_TXTVERS), RAOP_TXTVERS);
-    txt_record_set_value(&dnssd->raop_record, "sf", strlen(RAOP_SF), RAOP_SF);
+    txt_record_set_value(&dnssd->raop_record, "sf", strlen(sf), sf);
     txt_record_set_value(&dnssd->raop_record, "vs", strlen(RAOP_VS), RAOP_VS);
     txt_record_set_value(&dnssd->raop_record, "vn", strlen(RAOP_VN), RAOP_VN);
     txt_record_set_value(&dnssd->raop_record, "pk", strlen(RAOP_PK), RAOP_PK);
@@ -474,6 +484,9 @@ dnssd_register_airplay(dnssd_t *dnssd, unsigned short port)
     txt_record_set_value(&dnssd->airplay_record, "deviceid", strlen(device_id), device_id);
     txt_record_set_value(&dnssd->airplay_record, "features", strlen(AIRPLAY_FEATURES), AIRPLAY_FEATURES);
     txt_record_set_value(&dnssd->airplay_record, "flags", strlen(AIRPLAY_FLAGS), AIRPLAY_FLAGS);
+    if (dnssd->password_required) {
+        txt_record_set_value(&dnssd->airplay_record, "pw", strlen("true"), "true");
+    }
     txt_record_set_value(&dnssd->airplay_record, "model", strlen(GLOBAL_MODEL), GLOBAL_MODEL);
     txt_record_set_value(&dnssd->airplay_record, "pk", strlen(AIRPLAY_PK), AIRPLAY_PK);
     txt_record_set_value(&dnssd->airplay_record, "pi", strlen(AIRPLAY_PI), AIRPLAY_PI);
