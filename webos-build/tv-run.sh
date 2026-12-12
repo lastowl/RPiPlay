@@ -64,6 +64,8 @@ echo "=== Restarting RPiPlay ==="
 tv <<EOF
 mv $SVC_DIR/rpiplay.new $SVC_DIR/rpiplay
 rm -rf $APP_DIR/bin    # pre-1.3 layout: binary in the app's bin/
+mkdir -p /var/lib/webosbrew/init.d    # boot entry the Homebrew Channel runs
+ln -sf $APP_DIR/rpiplay-boot.sh /var/lib/webosbrew/init.d/60-rpiplay
 # Move off the pre-1.1 layout (binary and script lived in persist/)
 rm -f /media/developer/persist/rpiplay /media/developer/persist/rpiplay-start.sh
 # Refresh the boot auto-start chain; it self-patches the start-devmode.sh

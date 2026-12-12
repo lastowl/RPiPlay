@@ -316,6 +316,12 @@ variant and its error analysis): `webos-build/LATENCY-MEASUREMENTS.md`.
    2. Wake-on-demand: iOS Shortcut on "when I start mirroring" -> SSH/
       WoL to wake the TV (wake-tv.sh already proves WoL) then let
       startup.sh's supervisor start the session. Costs ~15-30 s of boot.
+   1c. ~~Homebrew Channel boot~~ done 2026-12-12 in 1.3.2: RPiPlay links
+      `init.d/60-rpiplay`; with the Channel installed, startup.sh leaves
+      init.d to it and runs it itself only if the Channel's marker is
+      missing after 90 s. Tested on the UF850V with three restarts: Channel
+      runs it (9 s), Channel's boot task cancelled (fallback ran at 90 s),
+      task re-registered (Channel again).
    2b. "Screen off" standby (root): tvpowerd has `turnOffScreen` /
       `turnOnScreen` and a "Screen Off" state (found 2026-12-11). Keep the
       TV running with the panel off, RPiPlay turns the screen on when a

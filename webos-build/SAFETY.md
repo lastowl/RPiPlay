@@ -297,14 +297,22 @@ These run only when you set an environment variable for `tv-run.sh`:
 
 ### 3.5 Homebrew-style boot scripts
 
-At the end of each boot, `startup.sh` runs every executable script in
-`/var/lib/webosbrew/init.d/` (the folder the Homebrew Channel normally
-runs), each detached in the background. RPiPlay installs nothing there; it
-is for tools such as Glasshouse that expect the Homebrew Channel. If the
-folder doesn't exist, nothing happens.
+`/var/lib/webosbrew/init.d/` is the folder of boot scripts the Homebrew
+Channel runs at each boot. Tools such as Glasshouse put theirs there.
 
-**Undo:** remove the scripts you don't want from that folder, or remove the
-hook (2.1).
+- `install-ipk.sh` and `tv-run.sh` add **`60-rpiplay`**, a link to
+  `$APP/rpiplay-boot.sh`, which starts the supervisor (3.2) in the
+  background. It does nothing once the app is removed.
+- **Without the Homebrew Channel**, `startup.sh` runs every executable script
+  in that folder at the end of each boot, each detached in the background.
+- **With the Homebrew Channel installed**, `startup.sh` leaves the folder to
+  the Channel's own boot script, which runs it about 8 s later on the
+  49UF850V. If the Channel's marker (`/tmp/webosbrew_startup`) hasn't
+  appeared 90 s after `startup.sh` finishes, `startup.sh` runs the folder
+  itself, and says so in `/tmp/rpiplay-startup.log`.
+
+**Undo:** `rm -f /var/lib/webosbrew/init.d/60-rpiplay`; remove other scripts
+you don't want from that folder, or remove the hook (2.1).
 
 ### 3.6 Without root: the app's service
 
@@ -382,6 +390,7 @@ fi
 # the app and persistent files (1.1, 1.2; smpslot only exists on experiment TVs)
 luna-send -n 1 -w 30000 luna://com.webos.appInstallService/dev/remove '{"id":"com.rpiplay.airplay"}'
 rm -f $P/startup.sh $P/powerwatch.sh $P/powerwatch.log $P/devmode_token $P/root_authorized_keys
+rm -f /var/lib/webosbrew/init.d/60-rpiplay   # 3.5
 rm -rf $P/smpslot
 rmdir /media/cryptofs/apps/usr/palm/applications/com.lgerp.appinstaller 2>/dev/null   # 2.3: session expires normally again
 sleep 5; [ -d $APP ] && echo "app still present: run the dev/remove line again"

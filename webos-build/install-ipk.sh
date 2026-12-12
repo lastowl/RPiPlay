@@ -79,9 +79,14 @@ if ! grep -q '"version": *"$VERSION"' $PKG_INFO 2>/dev/null; then echo "FAILED: 
 rm -f $REMOTE
 
 # The package manager can drop the exec bits from data.tar
-chmod 755 $APP_DIR/rpiplay-start.sh $APP_DIR/bin/rpiplay \
+chmod 755 $APP_DIR/rpiplay-start.sh $APP_DIR/rpiplay-boot.sh $APP_DIR/bin/rpiplay \
     $APP_DIR/../../services/com.rpiplay.airplay.service/rpiplay 2>/dev/null
 chmod 755 $APP_DIR
+
+# The boot entry the Homebrew Channel runs (startup.sh runs it too when the
+# Channel is not installed). A link, so it goes when the app does.
+mkdir -p /var/lib/webosbrew/init.d
+ln -sf $APP_DIR/rpiplay-boot.sh /var/lib/webosbrew/init.d/60-rpiplay
 
 # Boot auto-start: install and exercise the startup chain. It converts the
 # devmode flag to a permanent directory, patches the start-devmode.sh hook,

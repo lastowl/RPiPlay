@@ -272,17 +272,42 @@ if [ -f "$PERSIST/powerwatch.sh" ]; then
     log "powerwatch launched"
 fi
 
-# Homebrew-Channel-style boot scripts (e.g. Glasshouse's 50-tvweb): HBChannel
-# runs /var/lib/webosbrew/init.d at boot; this TV has no HBChannel, so do it
-# here. Each script backgrounds itself or exits quickly; run them detached
-# so a slow one can never hold up the rest of the chain.
-if [ -d /var/lib/webosbrew/init.d ]; then
+# Homebrew-Channel-style boot scripts (e.g. Glasshouse's 50-tvweb, RPiPlay's
+# 60-rpiplay). Each script backgrounds itself or exits quickly; run them
+# detached so a slow one can never hold up the rest of the chain.
+run_initd() {
+    [ -d /var/lib/webosbrew/init.d ] || return 0
     for f in /var/lib/webosbrew/init.d/*; do
         case "${f##*/}" in .*|*~) continue ;; esac
         [ -f "$f" ] && [ -x "$f" ] || continue
         nohup sh "$f" >/dev/null 2>&1 </dev/null &
         log "init.d: started ${f##*/}"
     done
+}
+
+# With the Homebrew Channel installed, its own boot script runs init.d (with
+# its failsafe): once opened, the Channel registers an activity-manager boot
+# task that runs it ~8 s after this script on the 49UF850V. Running init.d
+# here as well would start every script twice. If the Channel's marker has
+# not appeared by HBC_WAIT seconds, its boot did not run: run init.d here.
+HBC_WAIT=90
+if [ -x /var/lib/webosbrew/startup.sh ] &&
+   [ -d /media/developer/apps/usr/palm/services/org.webosbrew.hbchannel.service ]; then
+    log "init.d: left to the Homebrew Channel (fallback after ${HBC_WAIT}s)"
+    (
+        i=0
+        while [ ! -e /tmp/webosbrew_startup ] && [ $i -lt $HBC_WAIT ]; do
+            sleep 1; i=$((i + 1))
+        done
+        if [ -e /tmp/webosbrew_startup ]; then
+            log "init.d: the Homebrew Channel's boot script ran (${i}s)"
+        else
+            log "init.d: the Homebrew Channel's boot script did not run in ${HBC_WAIT}s - running init.d here"
+            run_initd
+        fi
+    ) </dev/null >/dev/null 2>&1 &
+else
+    run_initd
 fi
 
 log "done"
