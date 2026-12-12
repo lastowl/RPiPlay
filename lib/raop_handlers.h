@@ -164,6 +164,180 @@ raop_handler_info(raop_conn_t *conn,
     free(hw_addr);
 }
 
+/* --- Pairing with a code or password (iOS "pair-setup-pin", SRP-6a).
+ * Ported from UxPlay's raop_handlers.h (GPL-3.0, F. Duncanh), which built it
+ * on the csrp library (lib/srp.c). Flow, with pw=true advertised:
+ *   sf 0x8c: POST /pair-pin-start -> the receiver shows a code
+ *   sf 0x84: the device asks its user for the password instead
+ *   POST /pair-setup-pin x3: SRP with that code as the secret, then the
+ *   device and receiver swap long-term ed25519 keys (encrypted)
+ *   POST /pair-verify: as usual. A device that paired before goes straight
+ *   here; it is let in if its key is in the paired-devices list. */
+
+static void
+raop_handler_pairpinstart(raop_conn_t *conn,
+                          http_request_t *request, http_response_t *response,
+                          char **response_data, int *response_datalen)
+{
+    raop_t *raop = conn->raop;
+    if (raop->access != RAOP_ACCESS_PIN && raop->access != RAOP_ACCESS_PIN_ALWAYS) {
+        http_response_set_status(response, "RTSP/1.0", 404, "Not Found");
+        return;
+    }
+    logger_log(raop->logger, LOGGER_INFO, "AirPlay access: device asked for a code");
+    show_new_code(raop);
+}
+
+static void
+raop_handler_pairsetup_pin(raop_conn_t *conn,
+                           http_request_t *request, http_response_t *response,
+                           char **response_data, int *response_datalen)
+{
+    raop_t *raop = conn->raop;
+    const char *request_data = NULL;
+    int request_datalen = 0;
+    const char *ctype = http_request_get_header(request, "Content-Type");
+    plist_t req_root_node = NULL;
+
+    if (raop->access == RAOP_ACCESS_OPEN) {
+        http_response_set_status(response, "RTSP/1.0", 404, "Not Found");
+        return;
+    }
+    request_data = http_request_get_data(request, &request_datalen);
+    if (request_datalen <= 0 || !ctype || !strstr(ctype, "apple-binary-plist")) {
+        logger_log(raop->logger, LOGGER_ERR, "pair-setup-pin: no plist from the device");
+        goto authentication_failed;
+    }
+    plist_from_bin(request_data, request_datalen, &req_root_node);
+    if (!req_root_node) goto authentication_failed;
+    plist_t req_method_node = plist_dict_get_item(req_root_node, "method");
+    plist_t req_user_node = plist_dict_get_item(req_root_node, "user");
+    plist_t req_pk_node = plist_dict_get_item(req_root_node, "pk");
+    plist_t req_proof_node = plist_dict_get_item(req_root_node, "proof");
+    plist_t req_epk_node = plist_dict_get_item(req_root_node, "epk");
+    plist_t req_authtag_node = plist_dict_get_item(req_root_node, "authTag");
+
+    if (PLIST_IS_STRING(req_method_node) && PLIST_IS_STRING(req_user_node)) {
+        /* step 1: the device names itself; answer with the SRP salt and B */
+        const char *salt = NULL;
+        char secret[64] = { 0 };
+        char *pk = NULL;
+        int len_pk = 0, len_salt = 0;
+        char *method = NULL;
+        char *user = NULL;
+        plist_get_string_val(req_method_node, &method);
+        int is_pin = method && !strcmp(method, "pin");
+        plist_mem_free(method);
+        if (!is_pin) {
+            logger_log(raop->logger, LOGGER_ERR, "pair-setup-pin: unknown method");
+            plist_free(req_root_node);
+            goto authentication_failed;
+        }
+        MUTEX_LOCK(raop->auth_mutex);
+        memcpy(secret, raop->password, sizeof(secret) - 1);
+        MUTEX_UNLOCK(raop->auth_mutex);
+        if (!secret[0]) {
+            /* code modes: no code on screen (no /pair-pin-start yet) */
+            logger_log(raop->logger, LOGGER_INFO, "AirPlay access: pairing without a code on screen");
+            plist_free(req_root_node);
+            goto authentication_failed;
+        }
+        plist_get_string_val(req_user_node, &user);
+        int ret = srp_new_user(conn->pairing, raop->pairing, (const char *) user,
+                               (const char *) secret, &salt, &len_salt, &pk, &len_pk);
+        memset(secret, 0, sizeof(secret));
+        plist_mem_free(user);
+        plist_free(req_root_node);
+        if (ret < 0) {
+            logger_log(raop->logger, LOGGER_ERR, "pair-setup-pin: SRP setup failed (%d)", ret);
+            goto authentication_failed;
+        }
+        plist_t res_root_node = plist_new_dict();
+        plist_dict_set_item(res_root_node, "pk", plist_new_data(pk, len_pk));
+        plist_dict_set_item(res_root_node, "salt", plist_new_data(salt, len_salt));
+        free(pk);
+        plist_to_bin(res_root_node, response_data, (uint32_t *) response_datalen);
+        plist_free(res_root_node);
+        http_response_add_header(response, "Content-Type", "application/x-apple-binary-plist");
+        return;
+    } else if (PLIST_IS_DATA(req_pk_node) && PLIST_IS_DATA(req_proof_node)) {
+        /* step 2: the device proves it knows the code */
+        char *client_pk = NULL;
+        char *client_proof = NULL;
+        unsigned char proof[SRP_PROOF_SIZE] = { 0 };
+        uint64_t client_pk_len = 0;
+        uint64_t client_proof_len = 0;
+        int ret = -1;
+        plist_get_data_val(req_pk_node, &client_pk, &client_pk_len);
+        plist_get_data_val(req_proof_node, &client_proof, &client_proof_len);
+        if (client_proof_len == SRP_PROOF_SIZE && client_pk_len > 0 && client_pk_len < 4096) {
+            memcpy(proof, client_proof, sizeof(proof));
+            ret = srp_validate_proof(conn->pairing, raop->pairing, (const unsigned char *) client_pk,
+                                     (int) client_pk_len, proof, (int) sizeof(proof));
+        }
+        plist_mem_free(client_proof);
+        plist_mem_free(client_pk);
+        plist_free(req_root_node);
+        if (ret < 0) {
+            int renew;
+            MUTEX_LOCK(raop->auth_mutex);
+            renew = ++raop->auth_fails >= PIN_MAX_FAILS && raop->access != RAOP_ACCESS_PASSWORD;
+            MUTEX_UNLOCK(raop->auth_mutex);
+            logger_log(raop->logger, LOGGER_INFO, "AirPlay access: wrong code or password");
+            if (renew) show_new_code(raop);
+            goto authentication_failed;
+        }
+        plist_t res_root_node = plist_new_dict();
+        plist_dict_set_item(res_root_node, "proof", plist_new_data((const char *) proof, SRP_PROOF_SIZE));
+        plist_to_bin(res_root_node, response_data, (uint32_t *) response_datalen);
+        plist_free(res_root_node);
+        http_response_add_header(response, "Content-Type", "application/x-apple-binary-plist");
+        return;
+    } else if (PLIST_IS_DATA(req_epk_node) && PLIST_IS_DATA(req_authtag_node)) {
+        /* step 3: swap long-term keys, encrypted with the SRP session key */
+        char *client_epk = NULL;
+        char *client_authtag = NULL;
+        uint64_t client_epk_len = 0;
+        uint64_t client_authtag_len = 0;
+        unsigned char epk[ED25519_KEY_SIZE];
+        unsigned char authtag[GCM_AUTHTAG_SIZE];
+        int ret = -1;
+        plist_get_data_val(req_epk_node, &client_epk, &client_epk_len);
+        plist_get_data_val(req_authtag_node, &client_authtag, &client_authtag_len);
+        if (client_epk_len == ED25519_KEY_SIZE && client_authtag_len == GCM_AUTHTAG_SIZE) {
+            memcpy(epk, client_epk, ED25519_KEY_SIZE);
+            memcpy(authtag, client_authtag, GCM_AUTHTAG_SIZE);
+            ret = srp_confirm_pair_setup(conn->pairing, raop->pairing, epk, authtag);
+        }
+        plist_mem_free(client_authtag);
+        plist_mem_free(client_epk);
+        plist_free(req_root_node);
+        if (ret < 0) {
+            logger_log(raop->logger, LOGGER_ERR, "pair-setup-pin: key exchange failed");
+            goto authentication_failed;
+        }
+        pairing_session_set_setup_status(conn->pairing);
+        conn->pin_paired = 1;
+        char *device_id = NULL;
+        char *client_pk64 = NULL;
+        get_pairing_session_client_data(conn->pairing, &device_id, &client_pk64);
+        registry_add(raop, client_pk64, device_id);
+        free(client_pk64);
+        logger_log(raop->logger, LOGGER_INFO, "AirPlay access: device paired");
+        hide_code(raop);
+        plist_t res_root_node = plist_new_dict();
+        plist_dict_set_item(res_root_node, "epk", plist_new_data((const char *) epk, ED25519_KEY_SIZE));
+        plist_dict_set_item(res_root_node, "authTag", plist_new_data((const char *) authtag, GCM_AUTHTAG_SIZE));
+        plist_to_bin(res_root_node, response_data, (uint32_t *) response_datalen);
+        plist_free(res_root_node);
+        http_response_add_header(response, "Content-Type", "application/x-apple-binary-plist");
+        return;
+    }
+    plist_free(req_root_node);
+ authentication_failed:
+    http_response_set_status(response, "RTSP/1.0", 470, "Client Authentication Failure");
+}
+
 static void
 raop_handler_pairsetup(raop_conn_t *conn,
                        http_request_t *request, http_response_t *response,
@@ -176,6 +350,12 @@ raop_handler_pairsetup(raop_conn_t *conn,
     data = http_request_get_data(request, &datalen);
     if (datalen != 32) {
         logger_log(conn->raop->logger, LOGGER_ERR, "Invalid pair-setup data");
+        return;
+    }
+    /* code modes: pairing without the code would get round it */
+    if (conn->raop->access == RAOP_ACCESS_PIN || conn->raop->access == RAOP_ACCESS_PIN_ALWAYS) {
+        logger_log(conn->raop->logger, LOGGER_INFO, "AirPlay access: pairing without a code refused");
+        http_response_set_status(response, "RTSP/1.0", 470, "Connection Authorization Required");
         return;
     }
 
@@ -195,8 +375,15 @@ raop_handler_pairverify(raop_conn_t *conn,
                         http_request_t *request, http_response_t *response,
                         char **response_data, int *response_datalen)
 {
+    raop_t *raop = conn->raop;
+    int check_registry = 0;
     if (pairing_session_check_handshake_status(conn->pairing)) {
-        return;
+        /* no pair-setup on this connection: a device that paired before */
+        if (raop->access == RAOP_ACCESS_OPEN) {
+            return;
+        }
+        pairing_session_set_setup_status(conn->pairing);
+        check_registry = 1;
     }
     unsigned char public_key[X25519_KEY_SIZE];
     unsigned char signature[PAIRING_SIG_SIZE];
@@ -224,6 +411,19 @@ raop_handler_pairverify(raop_conn_t *conn,
             if (pairing_session_get_signature(conn->pairing, signature)) {
                 logger_log(conn->raop->logger, LOGGER_ERR, "Error getting ED25519 signature");
             }
+            if (check_registry) {
+                char *pk64 = NULL;
+                ed25519_pk_to_base64(data + 4 + X25519_KEY_SIZE, &pk64);
+                int known = pk64 && registry_has(raop, pk64);
+                free(pk64);
+                if (!known) {
+                    logger_log(raop->logger, LOGGER_INFO, "AirPlay access: device not paired (or forgotten)");
+                    http_response_set_status(response, "RTSP/1.0", 470, "Connection Authorization Required");
+                    return;
+                }
+                logger_log(raop->logger, LOGGER_INFO, "AirPlay access: paired device");
+                conn->pin_paired = 1;
+            }
             *response_data = malloc(sizeof(public_key) + sizeof(signature));
             if (*response_data) {
                 http_response_add_header(response, "Content-Type", "application/octet-stream");
@@ -242,6 +442,10 @@ raop_handler_pairverify(raop_conn_t *conn,
                 logger_log(conn->raop->logger, LOGGER_ERR, "Incorrect pair-verify signature");
                 http_response_set_disconnect(response, 1);
                 return;
+            }
+            /* the device proved it holds the key it paired with */
+            if (conn->pin_paired) {
+                conn->authenticated = 1;
             }
             http_response_add_header(response, "Content-Type", "application/octet-stream");
             break;

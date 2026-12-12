@@ -10,7 +10,16 @@
  * On a rooted TV the boot chain already runs rpiplay as root; the service
  * then starts nothing, so AirPlay is never advertised twice.
  *
- * Methods: start {name}, stop, status. The app calls start when it opens.
+ * Methods: start {name, access, password}, forget, stop, status. The app
+ * calls start when it opens.
+ *
+ * Access (who may mirror): open, pin (a code on the TV, once per device),
+ * pin-always (a code every session) or password. Rooted, the settings go to
+ * persist/rpiplay-app.conf, which the boot chain's rpiplay-start.sh reads and
+ * watches; it keeps the file write-only for apps. Without root they go to
+ * rpiplay's environment, and its pairing key and paired-devices list live in
+ * /media/developer/temp/rpiplay (the only lasting place this service may
+ * write).
  *
  * Strict ES5: node 0.10 on webOS 2.
  */
@@ -28,7 +37,11 @@ var service = new Service(SERVICE_ID);
 var child = null;
 var wanted = false;         // start was asked for and stop was not
 var name = DEFAULT_NAME;
-var pin = '';           /* RPIPLAY_PIN: '' none, 'random', or a fixed password */
+var access = 'pin';
+var password = '';
+var APPCONF = '/media/developer/persist/rpiplay-app.conf';
+var DATA = '/media/developer/temp/rpiplay';
+var LAST = DATA + '/app.conf.last';   /* what was last written to APPCONF */
 var log = [];
 var calls = 0;
 var keepAlive = null;
@@ -105,7 +118,12 @@ function spawnRpiplay() {
     var env = {};
     for (var k in process.env) env[k] = process.env[k];
     env.RPIPLAY_BUS_FD = '3';
-    if (pin) env.RPIPLAY_PIN = pin; else delete env.RPIPLAY_PIN;
+    env.RPIPLAY_ACCESS = access;
+    if (password) env.RPIPLAY_PASSWORD = password; else delete env.RPIPLAY_PASSWORD;
+    if (dataDir()) {
+        env.RPIPLAY_KEYFILE = DATA + '/key.pem';
+        env.RPIPLAY_PAIRED = DATA + '/paired';
+    }
     note('starting rpiplay as "' + name + '"');
     var p;
     try {
@@ -128,6 +146,50 @@ function spawnRpiplay() {
     });
 }
 
+function dataDir() {
+    try { fs.mkdirSync(DATA, 448); } catch (e) {}   /* 0700 */
+    try { return fs.statSync(DATA).isDirectory(); } catch (e2) { return false; }
+}
+
+function confText(forget) {
+    return 'access=' + access + '\n' + (password ? 'password=' + password + '\n' : '') +
+        (forget ? 'forget=' + forget + '\n' : '');
+}
+
+/* Rooted: hand the settings to rpiplay-start.sh, only when they change (it
+ * restarts RPiPlay on every write). The file is write-only for us. */
+function writeRootedConf(forget) {
+    var text = confText(forget);
+    var last = '';
+    try { last = fs.readFileSync(LAST, 'utf8'); } catch (e) {}
+    if (!forget && text === last) return true;
+    try {
+        fs.writeFileSync(APPCONF, text);
+    } catch (e2) {
+        note('cannot write ' + APPCONF + ': ' + e2.message);
+        return false;
+    }
+    if (dataDir()) {
+        try { fs.writeFileSync(LAST, confText(null)); } catch (e3) {}
+    }
+    return true;
+}
+
+function takeSettings(payload) {
+    var a = payload && payload.access;
+    var pw = payload && payload.password;
+    var changed = false;
+    if (typeof a === 'string' && /^(open|pin|pin-always|password)$/.test(a) && a !== access) {
+        access = a;
+        changed = true;
+    }
+    if (typeof pw === 'string' && /^[A-Za-z0-9]{0,32}$/.test(pw) && pw !== password) {
+        password = pw;
+        changed = true;
+    }
+    return changed;
+}
+
 function status() {
     var rooted = rootedRpiplay();
     return {
@@ -136,23 +198,36 @@ function status() {
         running: !!(rooted || child),
         name: rooted ? null : name,
         pid: rooted ? Number(rooted) : (child ? child.pid : null),
-        busCalls: calls
+        busCalls: calls,
+        access: access
     };
 }
 
 service.register('start', function (message) {
     var asked = message.payload && message.payload.name;
     if (typeof asked === 'string' && asked.trim()) name = asked.trim().slice(0, 63);
-    var askedPin = message.payload && message.payload.pin;
-    if (typeof askedPin === 'string' && /^(random|[A-Za-z0-9]{0,32})$/.test(askedPin)) {
-        if (askedPin !== pin && child) child.kill();   /* restarts with the new setting */
-        pin = askedPin;
+    var changed = takeSettings(message.payload);
+    if (rootedRpiplay()) {
+        writeRootedConf(null);
+        return message.respond(status());
     }
-    if (rootedRpiplay()) return message.respond(status());
+    if (changed && child) child.kill();   /* restarts with the new settings */
     wanted = true;
     holdOpen();
     if (!child && !restartTimer) spawnRpiplay();
     message.respond(status());
+});
+
+/* Forget every paired device: each must enter a code again */
+service.register('forget', function (message) {
+    if (rootedRpiplay()) {
+        var ok = writeRootedConf(String(Date.now()));
+        return message.respond({ returnValue: ok });
+    }
+    try { fs.unlinkSync(DATA + '/paired'); } catch (e) {}
+    if (child) child.kill();
+    note('paired devices forgotten');
+    message.respond({ returnValue: true });
 });
 
 service.register('stop', function (message) {

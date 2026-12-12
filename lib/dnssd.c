@@ -138,7 +138,8 @@ struct dnssd_s {
 
     char *name;
     int name_len;
-    int password_required;      /* pw=true, sf=0x84 (dnssd_set_password_required) */
+    int access;                 /* 0 open, 1 code on screen, 2 password (dnssd_set_access) */
+    char pk[2 * 32 + 1];        /* the receiver's pairing public key, hex */
 
     char *hw_addr;
     int hw_addr_len;
@@ -252,17 +253,33 @@ dnssd_destroy(dnssd_t *dnssd)
 }
 
 void
-dnssd_set_password_required(dnssd_t *dnssd, int required)
+dnssd_set_access(dnssd_t *dnssd, int access)
 {
-    dnssd->password_required = required ? 1 : 0;
+    dnssd->access = access;
+}
+
+void
+dnssd_set_pk(dnssd_t *dnssd, const char *pk_hex)
+{
+    if (pk_hex && strlen(pk_hex) == sizeof(dnssd->pk) - 1) {
+        memcpy(dnssd->pk, pk_hex, sizeof(dnssd->pk));
+    }
+}
+
+static const char *
+dnssd_pk(dnssd_t *dnssd)
+{
+    return dnssd->pk[0] ? dnssd->pk : RAOP_PK;
 }
 
 int
 dnssd_register_raop(dnssd_t *dnssd, unsigned short port)
 {
-    /* sf 0x84: "password required" as UxPlay advertises it (0x4 without) */
-    const char *pw = dnssd->password_required ? "true" : "false";
-    const char *sf = dnssd->password_required ? "0x84" : RAOP_SF;
+    /* As UxPlay advertises them: pw=true and sf 0x8c makes iOS ask the
+     * receiver to show a code (/pair-pin-start); sf 0x84 makes it ask the
+     * user for a password. Both then pair with /pair-setup-pin. */
+    const char *pw = dnssd->access ? "true" : "false";
+    const char *sf = dnssd->access == 1 ? "0x8c" : dnssd->access ? "0x84" : RAOP_SF;
     char servname[MAX_SERVNAME];
 
     assert(dnssd);
@@ -286,7 +303,7 @@ dnssd_register_raop(dnssd_t *dnssd, unsigned short port)
     dnssd->TXTRecordSetValue(&dnssd->raop_record, "sf", strlen(sf), sf);
     dnssd->TXTRecordSetValue(&dnssd->raop_record, "vs", strlen(RAOP_VS), RAOP_VS);
     dnssd->TXTRecordSetValue(&dnssd->raop_record, "vn", strlen(RAOP_VN), RAOP_VN);
-    dnssd->TXTRecordSetValue(&dnssd->raop_record, "pk", strlen(RAOP_PK), RAOP_PK);
+    dnssd->TXTRecordSetValue(&dnssd->raop_record, "pk", strlen(dnssd_pk(dnssd)), dnssd_pk(dnssd));
 
     /* Convert hardware address to string */
     if (utils_hwaddr_raop(servname, sizeof(servname), dnssd->hw_addr, dnssd->hw_addr_len) < 0) {
@@ -334,11 +351,11 @@ dnssd_register_airplay(dnssd_t *dnssd, unsigned short port)
     dnssd->TXTRecordSetValue(&dnssd->airplay_record, "deviceid", strlen(device_id), device_id);
     dnssd->TXTRecordSetValue(&dnssd->airplay_record, "features", strlen(AIRPLAY_FEATURES), AIRPLAY_FEATURES);
     dnssd->TXTRecordSetValue(&dnssd->airplay_record, "flags", strlen(AIRPLAY_FLAGS), AIRPLAY_FLAGS);
-    if (dnssd->password_required) {
+    if (dnssd->access) {
         dnssd->TXTRecordSetValue(&dnssd->airplay_record, "pw", strlen("true"), "true");
     }
     dnssd->TXTRecordSetValue(&dnssd->airplay_record, "model", strlen(GLOBAL_MODEL), GLOBAL_MODEL);
-    dnssd->TXTRecordSetValue(&dnssd->airplay_record, "pk", strlen(AIRPLAY_PK), AIRPLAY_PK);
+    dnssd->TXTRecordSetValue(&dnssd->airplay_record, "pk", strlen(dnssd_pk(dnssd)), dnssd_pk(dnssd));
     dnssd->TXTRecordSetValue(&dnssd->airplay_record, "pi", strlen(AIRPLAY_PI), AIRPLAY_PI);
     dnssd->TXTRecordSetValue(&dnssd->airplay_record, "srcvers", strlen(AIRPLAY_SRCVERS), AIRPLAY_SRCVERS);
     dnssd->TXTRecordSetValue(&dnssd->airplay_record, "vv", strlen(AIRPLAY_VV), AIRPLAY_VV);

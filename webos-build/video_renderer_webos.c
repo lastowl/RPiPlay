@@ -224,12 +224,22 @@ static void restore_screen(void) {
 /* AirPlay password in "random" mode (rpiplay.cpp display_pin): the player
  * page shows the code over whatever is on screen; NULL hides it. A launch
  * also turns the screen on, so the code is seen even from screen-off. */
+static char pending_pin[8];          /* code on screen, not yet accepted */
+static long long pending_pin_ms;
+#define PIN_SHOWN_MS 120000          /* the page drops the code after this too */
+
 void webos_show_pin(const char *pin) {
     char payload[128];
-    int ok = 1;
+    int ok = pin && *pin && strlen(pin) < sizeof(pending_pin);
     if (pin) {
         for (const char *c = pin; *c; c++)
             if (*c < '0' || *c > '9') ok = 0;
+    }
+    if (ok) {
+        strcpy(pending_pin, pin);
+        pending_pin_ms = now_ms();
+    } else {
+        pending_pin[0] = 0;
     }
     snprintf(payload, sizeof(payload), "{\"id\":\"" APP_ID "\",\"params\":{\"pin\":\"%s\"}}",
              pin && ok ? pin : "");
@@ -998,7 +1008,18 @@ void video_renderer_webos_update_background(video_renderer_t *renderer, int type
         r->connections--;
         if (r->connections == 0) {
             if (r->app_launched) close_app(r);
-            restore_screen();
+            /* iOS may drop the connection while the user types the code:
+             * keep the code on screen for its reconnect */
+            if (pending_pin[0] && now_ms() - pending_pin_ms < PIN_SHOWN_MS) {
+                char pin[sizeof(pending_pin)];
+                long long since = pending_pin_ms;
+                strcpy(pin, pending_pin);
+                webos_show_pin(pin);
+                pending_pin_ms = since;
+            } else {
+                pending_pin[0] = 0;
+                restore_screen();
+            }
             gop_clear(r);
             audio_renderer_webos_session_end();
             r->stream_width = r->stream_height = 0;

@@ -27,8 +27,11 @@ Apple TV and no Raspberry Pi. This is a fork of
 - Uses ~20% of one CPU core (the TV has four)
 
 It speaks AirPlay 1 mirroring, which every current iPhone still supports.
-There's no PIN, so anyone on your network can mirror to the TV while it's
-running.
+
+The first time an iPhone or Mac mirrors, the TV shows a 4-digit code to
+type in; after that the device connects straight away. You can change this
+in the app's settings (open it from the TV): a code every time, a fixed
+password, or anyone on your network.
 
 ## Who it's for
 
@@ -86,7 +89,7 @@ Full instructions, including building from source with Docker, are in
 
 - **[danlflh/uxplay-webos](https://github.com/danlflh/uxplay-webos)**: an
   AirPlay **2** receiver for rooted webOS 3.9+ TVs, built on UxPlay, with
-  PIN pairing and a native app. If your TV runs webOS 3.5 or later, try
+  a native app. If your TV runs webOS 3.5 or later, try
   that one. This fork focuses on older sets (webOS 2.2), 1080p, low
   measured delay and starting at boot.
 
@@ -99,6 +102,11 @@ dsafa22's AirPlay mirroring server, Juho Vähä-Herttua's
 README, with the full author list and the original Raspberry Pi
 instructions, is kept as [README.upstream.md](README.upstream.md). The webOS
 build uses the [webosbrew native toolchain](https://github.com/webosbrew/native-toolchain).
+
+AirPlay code pairing (SRP pair-setup-pin, `lib/srp.c` and the pairing
+changes in `lib/crypto.c`, `lib/pairing.c` and `lib/raop_handlers.h`) is
+ported from [UxPlay](https://github.com/FDH2/UxPlay) (GPL v3), which uses
+Tom Cocagne's [csrp](https://github.com/cocagne/csrp) (MIT).
 
 Licensed under the GNU GPL v3, like upstream. See [LICENSE](LICENSE).
 

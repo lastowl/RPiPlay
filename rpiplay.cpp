@@ -404,10 +404,24 @@ int start_server(std::vector<char> hw_addr, std::string name, bool debug_log,
     raop_cbs.audio_get_volume = audio_get_volume;
     raop_cbs.display_pin = display_pin;
 
-    /* RPIPLAY_PIN: unset or empty for none, "random" for a new code on the
-     * TV for each session, or a fixed password. */
-    const char *pin = getenv("RPIPLAY_PIN");
-    if (pin && !*pin) pin = NULL;
+    /* Access control, from the environment:
+     *   RPIPLAY_ACCESS   open (default) | pin: a code on screen, once per
+     *                    device | pin-always: a code every session |
+     *                    password: RPIPLAY_PASSWORD, typed on the device
+     *   RPIPLAY_PAIRED   file listing paired devices (pin and password modes)
+     *   RPIPLAY_KEYFILE  file keeping the receiver's pairing key (read by
+     *                    raop_init; without it, devices must pair again
+     *                    after every restart) */
+    const char *access_env = getenv("RPIPLAY_ACCESS");
+    const char *password = getenv("RPIPLAY_PASSWORD");
+    std::string access_name = access_env ? access_env : "open";
+    int access = RAOP_ACCESS_OPEN;
+    if (access_name == "pin") access = RAOP_ACCESS_PIN;
+    else if (access_name == "pin-always") access = RAOP_ACCESS_PIN_ALWAYS;
+    else if (access_name == "password" && password && *password) access = RAOP_ACCESS_PASSWORD;
+    else if (access_name != "open") {
+        LOGE("RPIPLAY_ACCESS=%s not understood (or no RPIPLAY_PASSWORD): AirPlay is open", access_name.c_str());
+    }
 
     raop = raop_init(10, &raop_cbs);
     if (raop == NULL) {
@@ -417,8 +431,13 @@ int start_server(std::vector<char> hw_addr, std::string name, bool debug_log,
 
     raop_set_log_callback(raop, log_callback, NULL);
     raop_set_log_level(raop, debug_log ? RAOP_LOG_DEBUG : LOGGER_INFO);
-    raop_set_password(raop, pin);
-    if (pin) LOGI("AirPlay password: %s", strcmp(pin, "random") ? "fixed" : "a new code on the TV for each session");
+    raop_set_access(raop, access, password, getenv("RPIPLAY_PAIRED"));
+    switch (access) {
+        case RAOP_ACCESS_PIN: LOGI("AirPlay access: a code on the TV, once per device"); break;
+        case RAOP_ACCESS_PIN_ALWAYS: LOGI("AirPlay access: a code on the TV every session"); break;
+        case RAOP_ACCESS_PASSWORD: LOGI("AirPlay access: password"); break;
+        default: break;
+    }
 
     render_logger = logger_init();
     logger_set_callback(render_logger, log_callback, NULL);
@@ -454,7 +473,7 @@ int start_server(std::vector<char> hw_addr, std::string name, bool debug_log,
     }
 
     raop_set_dnssd(raop, dnssd);
-    dnssd_set_password_required(dnssd, pin != NULL);
+    dnssd_set_access(dnssd, access == RAOP_ACCESS_OPEN ? 0 : access == RAOP_ACCESS_PASSWORD ? 2 : 1);
 
     dnssd_register_raop(dnssd, port);
     dnssd_register_airplay(dnssd, port + 1);

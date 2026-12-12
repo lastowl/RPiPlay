@@ -21,9 +21,11 @@ typedef struct dnssd_s dnssd_t;
 
 DNSSD_API dnssd_t *dnssd_init(const char *name, int name_len, const char *hw_addr, int hw_addr_len, int *error);
 
-/* Advertise that an AirPlay password is needed (pw=true); call before
- * registering. See raop_set_password(). */
-DNSSD_API void dnssd_set_password_required(dnssd_t *dnssd, int required);
+/* Call before registering. access: 0 open, 1 a code shown on screen,
+ * 2 a password (see raop_set_access). */
+DNSSD_API void dnssd_set_access(dnssd_t *dnssd, int access);
+/* The receiver's pairing public key (64 hex digits); raop_set_dnssd sets it */
+DNSSD_API void dnssd_set_pk(dnssd_t *dnssd, const char *pk_hex);
 
 DNSSD_API int dnssd_register_raop(dnssd_t *dnssd, unsigned short port);
 DNSSD_API int dnssd_register_airplay(dnssd_t *dnssd, unsigned short port);

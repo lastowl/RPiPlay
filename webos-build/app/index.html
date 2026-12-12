@@ -20,9 +20,17 @@ html, body {
     font: 44px sans-serif;
     background: transparent;
 }
+#status { top: 22%; }
 #status small { display: block; font-size: 28px; color: #bbb; margin-top: 18px; }
+#menu { width: 1100px; margin: 50px auto 0; text-align: left; font-size: 32px; }
+#menu .row { padding: 18px 30px; margin: 8px 0; border-radius: 10px; background: #1b1b1b; }
+#menu .row.sel { background: #2f5fd0; }
+#menu .row span { float: right; color: #ddd; }
+#menu .row.sel span { color: #fff; }
+#menu input { font: 32px sans-serif; width: 420px; float: right; margin-top: -6px; }
+#menu .hint { font-size: 24px; color: #999; padding: 6px 30px; }
 #pin {
-    position: absolute;
+    position: absolute; z-index: 10;
     left: 50%;
     top: 50%;
     width: 900px;
@@ -168,12 +176,139 @@ function screenOff() {
     });
 }
 
-document.addEventListener("keydown", function (e) {
-    /* OK on the remote, only on the status page (not over a mirrored screen) */
-    if (e.keyCode === 13 && document.getElementById("status") && !document.getElementById("player")) {
-        e.preventDefault();
-        screenOff();
+/* --- Settings: who may mirror -------------------------------------------
+ * pin         a code on the TV the first time a device mirrors (default)
+ * pin-always  a code on the TV every time
+ * password    a password of your choice, typed on the device
+ * open        anyone on the network                                     */
+var ACCESS = [
+    { id: "pin", label: "Code on the TV, first time only" },
+    { id: "pin-always", label: "Code on the TV every time" },
+    { id: "password", label: "Password" },
+    { id: "open", label: "Anyone on the network" }
+];
+
+function setting(key, fallback) {
+    try { var v = localStorage.getItem(key); return v === null ? fallback : v; } catch (e) { return fallback; }
+}
+function saveSetting(key, value) {
+    try { localStorage.setItem(key, value); } catch (e) {}
+}
+function airplayAccess() {
+    var a = setting("airplayAccess", "pin");
+    /* password mode without a password would leave AirPlay open */
+    if (a === "password" && !airplayPassword()) a = "pin";
+    return a;
+}
+function airplayPassword() {
+    var p = setting("airplayPassword", "");
+    return /^[A-Za-z0-9]{1,32}$/.test(p) ? p : "";
+}
+function accessLabel(id) {
+    for (var i = 0; i < ACCESS.length; i++) if (ACCESS[i].id === id) return ACCESS[i].label;
+    return id;
+}
+
+var menuSel = 0;
+var menuNote = "";
+
+function menuRows() {
+    var a = setting("airplayAccess", "pin");
+    var rows = [
+        { id: "screen", label: "Turn the screen off", value: "" },
+        { id: "access", label: "Who can mirror", value: accessLabel(a) }
+    ];
+    if (a === "password") rows.push({ id: "password", label: "Password", value: "" });
+    if (a === "pin" || a === "password") rows.push({ id: "forget", label: "Forget paired devices", value: "" });
+    return rows;
+}
+
+function renderMenu() {
+    var el = document.getElementById("menu");
+    if (!el) return;
+    var rows = menuRows();
+    if (menuSel >= rows.length) menuSel = rows.length - 1;
+    var html = "";
+    rows.forEach(function (r, i) {
+        html += '<div class="row' + (i === menuSel ? " sel" : "") + '">' + r.label;
+        if (r.id === "password") {
+            html += '<input id="pw" type="text" maxlength="32" value="' + airplayPassword() + '">';
+        } else if (r.value) {
+            html += "<span>" + r.value + " \u25B8</span>";
+        }
+        html += "</div>";
+    });
+    var hints = {
+        screen: "AirPlay stays on and turns the screen back on. Any remote key does too.",
+        access: "OK to change. Paired devices need no code next time.",
+        password: "Letters and digits. OK to type it, OK again to save.",
+        forget: "Every device will need a code (or the password) again."
+    };
+    html += '<div class="hint">' + (menuNote || hints[rows[menuSel].id] || "") + "</div>";
+    el.innerHTML = html;
+    var pw = document.getElementById("pw");
+    if (pw) pw.addEventListener("change", savePassword);
+}
+
+function applyAccess() {
+    callService("start", { name: airplayName(), access: airplayAccess(), password: airplayPassword() },
+        function (r) {
+            if (r && r.returnValue === false) menuNote = "The setting could not be saved.";
+            renderMenu();
+        });
+}
+
+function savePassword() {
+    var pw = document.getElementById("pw");
+    if (!pw) return;
+    var v = pw.value.replace(/\s/g, "");
+    if (!/^[A-Za-z0-9]{1,32}$/.test(v)) {
+        menuNote = "Use 1 to 32 letters and digits.";
+        renderMenu();
+        return;
     }
+    saveSetting("airplayPassword", v);
+    menuNote = "Password saved.";
+    pw.blur();
+    applyAccess();
+}
+
+function menuActivate() {
+    var row = menuRows()[menuSel];
+    menuNote = "";
+    if (row.id === "screen") {
+        screenOff();
+    } else if (row.id === "access") {
+        var a = setting("airplayAccess", "pin"), i = 0;
+        while (i < ACCESS.length && ACCESS[i].id !== a) i++;
+        a = ACCESS[(i + 1) % ACCESS.length].id;
+        saveSetting("airplayAccess", a);
+        if (a === "password" && !airplayPassword()) menuNote = "Choose a password below; until then a code is used.";
+        applyAccess();
+    } else if (row.id === "password") {
+        var pw = document.getElementById("pw");
+        if (pw) pw.focus();
+    } else if (row.id === "forget") {
+        callService("forget", {}, function (r) {
+            menuNote = r && r.returnValue ? "Paired devices forgotten." : "Could not forget the paired devices.";
+            renderMenu();
+        });
+    }
+    renderMenu();
+}
+
+document.addEventListener("keydown", function (e) {
+    /* the status page only, not over a mirrored screen */
+    if (!document.getElementById("menu") || document.getElementById("player")) return;
+    var typing = document.activeElement && document.activeElement.id === "pw";
+    if (typing) {
+        if (e.keyCode === 13) { e.preventDefault(); savePassword(); }
+        return;
+    }
+    var n = menuRows().length;
+    if (e.keyCode === 38) { menuSel = (menuSel + n - 1) % n; menuNote = ""; renderMenu(); e.preventDefault(); }
+    else if (e.keyCode === 40) { menuSel = (menuSel + 1) % n; menuNote = ""; renderMenu(); e.preventDefault(); }
+    else if (e.keyCode === 13) { e.preventDefault(); menuActivate(); }
 }, true);
 
 function airplayName() {
@@ -190,7 +325,6 @@ function showStatus(r) {
         document.body.style.background = "#000";
     }
     var line, more = "Start Screen Mirroring on an iPhone, iPad or Mac.";
-    var standby = "<small>Press OK to turn the screen off: AirPlay stays on and turns it back on.</small>";
     if (!r || !r.returnValue) {
         line = "AirPlay could not be started";
         more = r && r.errorText ? r.errorText : "The app's service did not answer.";
@@ -202,16 +336,12 @@ function showStatus(r) {
     } else {
         line = "AirPlay is starting\u2026";
     }
-    el.innerHTML = line + "<small>" + more + "</small>" + (r && r.returnValue ? standby : "");
-}
-
-/* AirPlay password without root: "random", a fixed one, or "" for none. */
-function airplayPin() {
-    try { return localStorage.getItem("airplayPin") || ""; } catch (e) { return ""; }
+    el.innerHTML = line + "<small>" + more + "</small>" + (r && r.returnValue ? '<div id="menu"></div>' : "");
+    renderMenu();
 }
 
 function startAirplay(manual) {
-    callService("start", { name: airplayName(), pin: airplayPin() }, function (r) {
+    callService("start", { name: airplayName(), access: airplayAccess(), password: airplayPassword() }, function (r) {
         if (manual) showStatus(r);
     });
 }
@@ -280,7 +410,7 @@ function startPlayer() {
         st.parentNode.removeChild(st);
         document.body.style.background = "transparent";
     }
-    hidePin();
+    /* a code on screen stays until RPiPlay sends {"pin":""} */
     var p = readParams();
     var old = document.getElementById("player");
     if (old) {

@@ -32,6 +32,9 @@
 #include "raop_ntp.h"
 #include "raop_auth.h"
 #include "threads.h"
+#include "utils.h"
+#include <time.h>
+#include <sys/stat.h>
 
 struct raop_s {
     /* Callbacks for audio and video */
@@ -48,19 +51,18 @@ struct raop_s {
 
     unsigned short port;
 
-    /* AirPlay password (raop_set_password). Shared by all connections: iOS
-     * may retry with the code on a new connection after the 401. */
+    /* Access control (raop_set_access). Shared by all connections: iOS
+     * may come back on a new connection after the user has typed. */
     mutex_handle_t auth_mutex;
-    int pin_mode;               /* PIN_OFF, PIN_FIXED or PIN_RANDOM */
-    char password[64];          /* fixed password, or the current random code */
-    char nonce[33];             /* last nonce sent in a 401 */
-    int auth_fails;             /* wrong answers since the code was shown */
+    int access;                 /* RAOP_ACCESS_* */
+    char password[64];          /* password mode: the password; code modes:
+                                   the code on screen, "" when none */
+    char nonce[33];             /* last nonce sent in a digest 401 */
+    int auth_fails;             /* wrong answers to the current code */
+    char registry[256];         /* file listing paired devices, "" for none */
 };
 
-#define PIN_OFF 0
-#define PIN_FIXED 1
-#define PIN_RANDOM 2
-/* A random code is replaced after this many wrong answers */
+/* A code on screen is replaced after this many wrong answers */
 #define PIN_MAX_FAILS 3
 
 struct raop_conn_s {
@@ -77,15 +79,21 @@ struct raop_conn_s {
     unsigned char *remote;
     int remotelen;
 
-    int authenticated;          /* answered the password challenge */
+    int authenticated;          /* passed access control (or none is set) */
+    int pin_paired;             /* paired with the code or password on this connection */
 };
 typedef struct raop_conn_s raop_conn_t;
 
+/* access control, used by the pairing handlers */
+static int registry_has(raop_t *raop, const char *pk64);
+static void registry_add(raop_t *raop, const char *pk64, const char *device_id);
+static void show_new_code(raop_t *raop);
+static void hide_code(raop_t *raop);
+
 #include "raop_handlers.h"
 
-/* Requests that start or steer a stream need the password, when one is set.
- * Discovery and pairing (/info, OPTIONS, pair-setup, pair-verify, fp-setup)
- * come first and stay open, as on an Apple TV. */
+/* Requests that start or steer a stream need access, when it is controlled.
+ * Discovery and pairing (/info, OPTIONS, pair-*, fp-setup) come first. */
 static int
 needs_password(const char *method) {
     return !strcmp(method, "SETUP") || !strcmp(method, "RECORD") ||
@@ -93,41 +101,107 @@ needs_password(const char *method) {
            !strcmp(method, "FLUSH");
 }
 
-/* Returns 1 to go on with the request; 0 after writing a 401 into *response. */
+/* --- paired devices: one line per device, "<public key base64>,<date>,<device id>\n" --- */
+
+static int
+registry_has(raop_t *raop, const char *pk64) {
+    char line[256];
+    size_t n = strlen(pk64);
+    int found = 0;
+    FILE *f;
+    if (!raop->registry[0] || !n) return 0;
+    if (!(f = fopen(raop->registry, "r"))) return 0;
+    while (!found && fgets(line, sizeof(line), f)) {
+        if (!strncmp(line, pk64, n) && line[n] == ',') found = 1;
+    }
+    fclose(f);
+    return found;
+}
+
+static void
+registry_add(raop_t *raop, const char *pk64, const char *device_id) {
+    char date[32] = "";
+    time_t now = time(NULL);
+    FILE *f;
+    if (!raop->registry[0] || !pk64 || registry_has(raop, pk64)) return;
+    strftime(date, sizeof(date), "%Y-%m-%d %H:%M", localtime(&now));
+    if (!(f = fopen(raop->registry, "a"))) {
+        logger_log(raop->logger, LOGGER_ERR, "AirPlay access: cannot write %s", raop->registry);
+        return;
+    }
+    /* the device id comes from the client: keep it to safe characters */
+    fprintf(f, "%s,%s,", pk64, date);
+    for (const char *c = device_id ? device_id : ""; *c && c - device_id < 64; c++) {
+        if ((*c >= '0' && *c <= '9') || (*c >= 'A' && *c <= 'Z') || (*c >= 'a' && *c <= 'z') ||
+            *c == ':' || *c == '-') fputc(*c, f);
+    }
+    fputc('\n', f);
+    fclose(f);
+    chmod(raop->registry, 0600);
+}
+
+/* Code modes: a new code for /pair-pin-start, shown on screen */
+static void
+show_new_code(raop_t *raop) {
+    char show[5] = { 0 };
+    MUTEX_LOCK(raop->auth_mutex);
+    if (raop_auth_random_pin(raop->password)) {
+        memcpy(show, raop->password, sizeof(show) - 1);
+    } else {
+        raop->password[0] = '\0';
+    }
+    raop->auth_fails = 0;
+    MUTEX_UNLOCK(raop->auth_mutex);
+    if (show[0]) {
+        logger_log(raop->logger, LOGGER_INFO, "AirPlay access: showing a code on the TV");
+        if (raop->callbacks.display_pin) {
+            raop->callbacks.display_pin(raop->callbacks.cls, show);
+        }
+    }
+}
+
+static void
+hide_code(raop_t *raop) {
+    int was_shown;
+    if (raop->access != RAOP_ACCESS_PIN && raop->access != RAOP_ACCESS_PIN_ALWAYS) return;
+    MUTEX_LOCK(raop->auth_mutex);
+    was_shown = raop->password[0] != '\0';
+    raop->password[0] = '\0';
+    MUTEX_UNLOCK(raop->auth_mutex);
+    if (was_shown && raop->callbacks.display_pin) {
+        raop->callbacks.display_pin(raop->callbacks.cls, NULL);
+    }
+}
+
+/* Returns 1 to go on with the request; 0 after writing a refusal into *response. */
 static int
 conn_authorize(raop_conn_t *conn, http_request_t *request, const char *method,
                const char *cseq, http_response_t **response) {
     raop_t *raop = conn->raop;
-    if (raop->pin_mode == PIN_OFF || conn->authenticated || !needs_password(method)) {
+    if (raop->access == RAOP_ACCESS_OPEN || conn->authenticated || !needs_password(method)) {
         return 1;
     }
-    const char *authorization = http_request_get_header(request, "Authorization");
-    char show[5] = { 0 };
-    char challenge[80];
+    if (raop->access != RAOP_ACCESS_PASSWORD) {
+        /* code modes: only a paired, verified device gets here */
+        logger_log(raop->logger, LOGGER_INFO, "AirPlay access: %s refused, device not paired", method);
+        *response = http_response_init("RTSP/1.0", 470, "Connection Authorization Required");
+        http_response_add_header(*response, "CSeq", cseq);
+        http_response_add_header(*response, "Server", "AirTunes/220.68");
+        http_response_finish(*response, NULL, 0);
+        return 0;
+    }
 
+    /* password mode, for clients that did not pair with it: RFC 2617 digest */
+    const char *authorization = http_request_get_header(request, "Authorization");
+    char challenge[80];
     MUTEX_LOCK(raop->auth_mutex);
     if (authorization && raop->nonce[0] && raop->password[0] &&
         raop_auth_digest_ok(method, authorization, raop->password, raop->nonce)) {
         conn->authenticated = 1;
         raop->nonce[0] = '\0';
-        raop->auth_fails = 0;
-        if (raop->pin_mode == PIN_RANDOM) {
-            raop->password[0] = '\0';     /* one code per session */
-        }
     } else {
         if (authorization) {
-            raop->auth_fails++;
-            logger_log(raop->logger, LOGGER_INFO, "AirPlay password: wrong answer (%d)", raop->auth_fails);
-        }
-        if (raop->pin_mode == PIN_RANDOM &&
-            (!raop->password[0] || raop->auth_fails >= PIN_MAX_FAILS)) {
-            if (!raop_auth_random_pin(raop->password)) {
-                raop->password[0] = '\0';
-            }
-            raop->auth_fails = 0;
-        }
-        if (raop->pin_mode == PIN_RANDOM && !authorization) {
-            memcpy(show, raop->password, sizeof(show) - 1);
+            logger_log(raop->logger, LOGGER_INFO, "AirPlay access: wrong password");
         }
         if (!raop_auth_make_nonce(raop->nonce)) {
             raop->nonce[0] = '\0';
@@ -135,19 +209,9 @@ conn_authorize(raop_conn_t *conn, http_request_t *request, const char *method,
         snprintf(challenge, sizeof(challenge), "Digest realm=\"raop\", nonce=\"%s\"", raop->nonce);
     }
     MUTEX_UNLOCK(raop->auth_mutex);
-
     if (conn->authenticated) {
-        logger_log(raop->logger, LOGGER_INFO, "AirPlay password: accepted");
-        if (raop->pin_mode == PIN_RANDOM && raop->callbacks.display_pin) {
-            raop->callbacks.display_pin(raop->callbacks.cls, NULL);
-        }
+        logger_log(raop->logger, LOGGER_INFO, "AirPlay access: password accepted");
         return 1;
-    }
-    if (show[0]) {
-        logger_log(raop->logger, LOGGER_INFO, "AirPlay password: showing a code on the TV");
-        if (raop->callbacks.display_pin) {
-            raop->callbacks.display_pin(raop->callbacks.cls, show);
-        }
     }
     *response = http_response_init("RTSP/1.0", 401, "Unauthorized");
     http_response_add_header(*response, "CSeq", cseq);
@@ -255,6 +319,10 @@ conn_request(void *ptr, http_request_t *request, http_response_t **response) {
     raop_handler_t handler = NULL;
     if (!strcmp(method, "GET") && !strcmp(url, "/info")) {
         handler = &raop_handler_info;
+    } else if (!strcmp(method, "POST") && !strcmp(url, "/pair-pin-start")) {
+        handler = &raop_handler_pairpinstart;
+    } else if (!strcmp(method, "POST") && !strcmp(url, "/pair-setup-pin")) {
+        handler = &raop_handler_pairsetup_pin;
     } else if (!strcmp(method, "POST") && !strcmp(url, "/pair-setup")) {
         handler = &raop_handler_pairsetup;
     } else if (!strcmp(method, "POST") && !strcmp(url, "/pair-verify")) {
@@ -375,7 +443,14 @@ raop_init(int max_clients, raop_callbacks_t *callbacks) {
 
     /* Initialize the logger */
     raop->logger = logger_init();
-    pairing = pairing_init_generate();
+    /* RPIPLAY_KEYFILE: keep the receiver's pairing key there, so devices that
+     * paired with a code still know this receiver after a restart */
+    int new_key = 0;
+    const char *keyfile = getenv("RPIPLAY_KEYFILE");
+    pairing = pairing_init_generate("", keyfile ? keyfile : "", &new_key);
+    if (new_key) {
+        logger_log(raop->logger, LOGGER_INFO, "AirPlay access: new pairing key in %s", keyfile);
+    }
     if (!pairing) {
         free(raop);
         return NULL;
@@ -432,21 +507,28 @@ raop_set_log_level(raop_t *raop, int level) {
 }
 
 void
-raop_set_password(raop_t *raop, const char *password) {
+raop_set_access(raop_t *raop, int access, const char *password, const char *registry) {
     assert(raop);
     MUTEX_LOCK(raop->auth_mutex);
     raop->nonce[0] = '\0';
     raop->auth_fails = 0;
     raop->password[0] = '\0';
-    if (!password || !*password) {
-        raop->pin_mode = PIN_OFF;
-    } else if (!strcmp(password, "random")) {
-        raop->pin_mode = PIN_RANDOM;
-    } else {
-        raop->pin_mode = PIN_FIXED;
+    raop->access = RAOP_ACCESS_OPEN;
+    if (access == RAOP_ACCESS_PIN || access == RAOP_ACCESS_PIN_ALWAYS) {
+        raop->access = access;
+    } else if (access == RAOP_ACCESS_PASSWORD && password && *password) {
+        raop->access = access;
         snprintf(raop->password, sizeof(raop->password), "%s", password);
     }
+    snprintf(raop->registry, sizeof(raop->registry), "%s",
+             registry && raop->access != RAOP_ACCESS_PIN_ALWAYS ? registry : "");
     MUTEX_UNLOCK(raop->auth_mutex);
+}
+
+int
+raop_get_access(raop_t *raop) {
+    assert(raop);
+    return raop->access;
 }
 
 void
@@ -476,7 +558,12 @@ raop_set_log_callback(raop_t *raop, raop_log_callback_t callback, void *cls) {
 
 void
 raop_set_dnssd(raop_t *raop, dnssd_t *dnssd) {
+    unsigned char public_key[ED25519_KEY_SIZE];
     assert(dnssd);
+    pairing_get_public_key(raop->pairing, public_key);
+    char *pk_hex = utils_hex_to_string(public_key, ED25519_KEY_SIZE);
+    dnssd_set_pk(dnssd, pk_hex);
+    free(pk_hex);
     raop->dnssd = dnssd;
 }
 

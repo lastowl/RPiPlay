@@ -79,6 +79,11 @@ returns.
 | `powerwatch.log` | `powerwatch.sh` | One line per minute, trimmed at ~100 KB |
 | `devmode_token` | `startup.sh` | Copy of the dev-mode session token (section 2.2) |
 | `root_authorized_keys` | `startup.sh` | Copy of `/home/root/.ssh/authorized_keys` for the root sshd (section 3.1) |
+| `rpiplay-key.pem` | `rpiplay` | The receiver's AirPlay identity key (root only, 600); paired phones remember it |
+| `rpiplay-paired` | `rpiplay` | Paired devices: public key, date, device id (600) |
+| `rpiplay-app.conf` | `rpiplay-start.sh`, the app | Settings from the app menu: `access`, `password`, `forget` (622: the app may write it but not read it) |
+| `rpiplay-forgot` | `rpiplay-start.sh` | Last "Forget paired devices" request handled |
+| `rpiplay.conf` | you (optional) | Same keys as `rpiplay-app.conf`; overrides the app |
 
 `install-ipk.sh` and `tv-run.sh` also delete `persist/rpiplay` and
 `persist/rpiplay-start.sh` (left over from installs before 1.1).
@@ -87,7 +92,11 @@ returns.
 
 ```sh
 rm -f $P/startup.sh $P/powerwatch.sh $P/powerwatch.log $P/devmode_token $P/root_authorized_keys
+rm -f $P/rpiplay-key.pem $P/rpiplay-paired $P/rpiplay-app.conf $P/rpiplay-forgot $P/rpiplay.conf
 ```
+
+Without root, the app keeps its key, paired list and settings in
+`/media/developer/temp/rpiplay/` (700): `rm -rf` it after uninstalling.
 
 `persist/ssh_host_rsa_key` is read but never created by RPiPlay; it comes
 with your root setup.
@@ -228,9 +237,13 @@ restarts RPiPlay 2 s after any exit.
 | 7737 | TCP | 127.0.0.1 only | Player-page events (all interfaces in latency-test mode, 3.4) |
 | (5000) | UDP | sends to 127.0.0.1 | Video stream to the TV's own media pipeline |
 
-AirPlay 1 mirroring has **no PIN or password**: anyone on your network can
-mirror to the TV while RPiPlay runs, as with an Apple TV set to allow
-everyone.
+Who can mirror is set in the app's settings menu (open the app from the
+TV). The default asks for a 4-digit code shown on the TV the first time a
+device mirrors, and remembers that device after. The other choices are a
+code every time, a fixed password (never sent in the
+clear), or **anyone on your network**. A device that never paired
+is refused even if it skips the code step. After 3 wrong codes a new code
+is shown.
 
 System calls it makes (`luna-send`):
 
@@ -390,6 +403,8 @@ fi
 # the app and persistent files (1.1, 1.2; smpslot only exists on experiment TVs)
 luna-send -n 1 -w 30000 luna://com.webos.appInstallService/dev/remove '{"id":"com.rpiplay.airplay"}'
 rm -f $P/startup.sh $P/powerwatch.sh $P/powerwatch.log $P/devmode_token $P/root_authorized_keys
+rm -f $P/rpiplay-key.pem $P/rpiplay-paired $P/rpiplay-app.conf $P/rpiplay-forgot $P/rpiplay.conf
+rm -rf /media/developer/temp/rpiplay
 rm -f /var/lib/webosbrew/init.d/60-rpiplay   # 3.5
 rm -rf $P/smpslot
 rmdir /media/cryptofs/apps/usr/palm/applications/com.lgerp.appinstaller 2>/dev/null   # 2.3: session expires normally again

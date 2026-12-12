@@ -18,6 +18,7 @@
 typedef struct http_response_s http_response_t;
 
 http_response_t *http_response_init(const char *protocol, int code, const char *message);
+void http_response_set_status(http_response_t *response, const char *protocol, int code, const char *message);
 
 void http_response_add_header(http_response_t *response, const char *name, const char *value);
 void http_response_finish(http_response_t *response, const char *data, int datalen);

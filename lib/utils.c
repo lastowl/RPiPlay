@@ -179,3 +179,15 @@ char *utils_parse_hex(const char *str, int str_len, int *data_len) {
     *data_len = (str_len / 2);
     return data;
 }
+/* from UxPlay's lib/utils.c */
+char *utils_hex_to_string(const unsigned char *hex, int hex_len) {
+    char *hex_str = (char *) malloc(2*hex_len + 1);
+    char *pos = hex_str;
+    if (!hex_str) return NULL;
+    for (int i = 0; i < hex_len; i++) {
+        snprintf(pos, 3, "%2.2x", *(hex + i));
+        pos += 2;
+    }
+    *pos = '\0';
+    return hex_str;
+}

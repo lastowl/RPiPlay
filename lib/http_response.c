@@ -87,6 +87,34 @@ http_response_init(const char *protocol, int code, const char *message)
     return response;
 }
 
+/* RPiPlay: replace the status line of a response that already has headers
+ * (handlers get a 200 with CSeq; access control may need to refuse). */
+void
+http_response_set_status(http_response_t *response, const char *protocol, int code, const char *message)
+{
+    char line[128];
+    int n, oldlen = 0, rest;
+
+    assert(response);
+    n = snprintf(line, sizeof(line), "%s %u %s\r\n", protocol, code, message);
+    if (n <= 0 || n >= (int) sizeof(line)) return;
+    while (oldlen + 1 < response->data_length &&
+           !(response->data[oldlen] == '\r' && response->data[oldlen + 1] == '\n')) {
+        oldlen++;
+    }
+    if (oldlen + 1 >= response->data_length) return;
+    oldlen += 2;
+    rest = response->data_length - oldlen;
+    while (n + rest > response->data_size) {
+        response->data_size *= 2;
+        response->data = realloc(response->data, response->data_size);
+        assert(response->data);
+    }
+    memmove(response->data + n, response->data + oldlen, rest);
+    memcpy(response->data, line, n);
+    response->data_length = n + rest;
+}
+
 void
 http_response_destroy(http_response_t *response)
 {
