@@ -71,19 +71,29 @@ done
 echo "AirPlay name: $name"
 
 # Access settings (who may mirror), read as data and never run:
-#   persist/rpiplay-app.conf  written by the app (its service): this script
-#       keeps it write-only for apps (622), so other apps cannot read the
-#       password; RPiPlay restarts when it changes
+#   /tmp/rpiplay-app.req      left by the app's service (its jail sees /tmp
+#       but not persist); taken within 3 s, valid lines only
+#   persist/rpiplay-app.conf  where they are kept (root only); RPiPlay
+#       restarts when it changes
 #   persist/rpiplay.conf      root-only; any key set here wins
 # Keys: access=open|pin|pin-always|password  password=<letters, digits>
 #       forget=<number>  (a new value empties the paired-devices list)
+#       idleoff=<minutes>  (screen off after this long with no key or AirPlay; 0 = never)
 PERSIST=/media/developer/persist
 APPCONF=$PERSIST/rpiplay-app.conf
 CONF=$PERSIST/rpiplay.conf
 PAIRED=$PERSIST/rpiplay-paired
+REQ=/tmp/rpiplay-app.req
 [ -f "$APPCONF" ] || : > "$APPCONF"
 chown root:root "$APPCONF" 2>/dev/null
-chmod 622 "$APPCONF"
+chmod 600 "$APPCONF"
+
+take_request() {   # the app's settings, if it left any
+    [ -f "$REQ" ] && [ ! -L "$REQ" ] || return 0
+    new=$(head -c 1024 "$REQ" | grep -E '^(access|password|forget|idleoff)=[A-Za-z0-9-]{0,40}$' | head -8)
+    rm -f "$REQ"
+    [ "$new" = "$(cat "$APPCONF" 2>/dev/null)" ] || printf '%s\n' "$new" > "$APPCONF"
+}
 
 conf_get() {   # conf_get key pattern: last valid value, rpiplay.conf first
     v=$(sed -n "s/^$1=\($2\)[[:space:]]*\$/\1/p" "$CONF" 2>/dev/null | tail -1)
@@ -95,7 +105,8 @@ load_settings() {
     access=$(conf_get access 'open\|pin\|pin-always\|password')
     password=$(conf_get password '[A-Za-z0-9]\{1,32\}')
     forget=$(conf_get forget '[0-9]\{1,20\}')
-    export RPIPLAY_ACCESS="${access:-pin}" RPIPLAY_PASSWORD="$password"
+    idleoff=$(conf_get idleoff '[0-9]\{1,4\}')
+    export RPIPLAY_ACCESS="${access:-pin}" RPIPLAY_PASSWORD="$password" RPIPLAY_IDLE_OFF="${idleoff:-0}"
     export RPIPLAY_KEYFILE=$PERSIST/rpiplay-key.pem RPIPLAY_PAIRED=$PAIRED
     if [ -n "$forget" ] && [ "$forget" != "$(cat $PERSIST/rpiplay-forgot 2>/dev/null)" ]; then
         : > "$PAIRED"
@@ -110,6 +121,7 @@ settings_stamp() { stat -c %Y "$APPCONF" "$CONF" 2>/dev/null | tr '\n' .; }
 (
     trap 'exit 0' TERM
     while true; do
+        take_request
         load_settings
         echo "=== rpiplay starting $(date) (access: $RPIPLAY_ACCESS) ===" >> $LOG
         stamp=$(settings_stamp)
@@ -118,6 +130,7 @@ settings_stamp() { stat -c %Y "$APPCONF" "$CONF" 2>/dev/null | tr '\n' .; }
         # restart RPiPlay when the settings change
         while kill -0 $rp 2>/dev/null; do
             sleep 3
+            take_request
             if [ "$(settings_stamp)" != "$stamp" ]; then
                 echo "=== settings changed, restarting ===" >> $LOG
                 kill $rp 2>/dev/null

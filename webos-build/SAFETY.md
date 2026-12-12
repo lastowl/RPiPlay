@@ -81,7 +81,7 @@ returns.
 | `root_authorized_keys` | `startup.sh` | Copy of `/home/root/.ssh/authorized_keys` for the root sshd (section 3.1) |
 | `rpiplay-key.pem` | `rpiplay` | The receiver's AirPlay identity key (root only, 600); paired phones remember it |
 | `rpiplay-paired` | `rpiplay` | Paired devices: public key, date, device id (600) |
-| `rpiplay-app.conf` | `rpiplay-start.sh`, the app | Settings from the app menu: `access`, `password`, `forget` (622: the app may write it but not read it) |
+| `rpiplay-app.conf` | `rpiplay-start.sh` | Settings from the app menu: `access`, `password`, `forget`, `idleoff` (600; the app leaves them in `/tmp/rpiplay-app.req`, 0600, and the script takes valid lines only) |
 | `rpiplay-forgot` | `rpiplay-start.sh` | Last "Forget paired devices" request handled |
 | `rpiplay.conf` | you (optional) | Same keys as `rpiplay-app.conf`; overrides the app |
 
@@ -95,8 +95,8 @@ rm -f $P/startup.sh $P/powerwatch.sh $P/powerwatch.log $P/devmode_token $P/root_
 rm -f $P/rpiplay-key.pem $P/rpiplay-paired $P/rpiplay-app.conf $P/rpiplay-forgot $P/rpiplay.conf
 ```
 
-Without root, the app keeps its key, paired list and settings in
-`/media/developer/temp/rpiplay/` (700): `rm -rf` it after uninstalling.
+Without root, the app keeps its key and paired list in
+`/media/internal/.rpiplay/` (700): `rm -rf` it after uninstalling.
 
 `persist/ssh_host_rsa_key` is read but never created by RPiPlay; it comes
 with your root setup.
@@ -246,6 +246,15 @@ is refused even if it skips the code step. After 3 wrong codes a new code
 is shown.
 
 System calls it makes (`luna-send`):
+
+- `com.webos.service.tvpower/power/turnOffScreen`, `turnOnScreen`,
+  `getPowerState`: screen off from the app menu or after the idle time
+  (off by default), back on when a phone connects; the idle timer reads
+  remote-key events from `/dev/input` (never grabbed, nothing stored)
+- `com.webos.notification/createToast`: the warning a minute before the
+  idle screen-off
+- `reboot`, only when you press OK on the "video player didn't start"
+  message (rooted; the request is ignored unless that message is showing)
 
 - `com.webos.applicationManager/launch` and `closeByAppId` for
   `com.rpiplay.airplay`, to show and hide the player when a phone connects
@@ -404,7 +413,7 @@ fi
 luna-send -n 1 -w 30000 luna://com.webos.appInstallService/dev/remove '{"id":"com.rpiplay.airplay"}'
 rm -f $P/startup.sh $P/powerwatch.sh $P/powerwatch.log $P/devmode_token $P/root_authorized_keys
 rm -f $P/rpiplay-key.pem $P/rpiplay-paired $P/rpiplay-app.conf $P/rpiplay-forgot $P/rpiplay.conf
-rm -rf /media/developer/temp/rpiplay
+rm -rf /media/internal/.rpiplay
 rm -f /var/lib/webosbrew/init.d/60-rpiplay   # 3.5
 rm -rf $P/smpslot
 rmdir /media/cryptofs/apps/usr/palm/applications/com.lgerp.appinstaller 2>/dev/null   # 2.3: session expires normally again

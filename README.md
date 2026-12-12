@@ -31,7 +31,11 @@ It speaks AirPlay 1 mirroring, which every current iPhone still supports.
 The first time an iPhone or Mac mirrors, the TV shows a 4-digit code to
 type in; after that the device connects straight away. You can change this
 in the app's settings (open it from the TV): a code every time, a fixed
-password, or anyone on your network.
+password, or anyone on your network. On a rooted TV the same menu turns
+the screen off with AirPlay left on, now or after a chosen idle time.
+
+After installing or updating, restart the TV once: on webOS 2 installing
+an app leaves LG's video player stuck (a black screen) until a restart.
 
 ## Who it's for
 

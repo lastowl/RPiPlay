@@ -106,3 +106,7 @@ i=0; while [ \$i -lt 15 ] && ! pidof rpiplay >/dev/null; do sleep 1; i=\$((i + 1
 sleep 2
 pidof rpiplay >/dev/null && echo "rpiplay running (pid \$(pidof rpiplay)) - AirPlay should show the TV's name" || { echo "rpiplay failed to start:"; cat /tmp/rpiplay.log; }
 EOF
+echo
+echo "NOTE: installing an app makes webOS 2 reload its bus permissions, which"
+echo "leaves LG's media player stuck (black screen) until the TV restarts."
+echo "Restart the TV before mirroring: power off and on, or as root: reboot"

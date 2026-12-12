@@ -43,6 +43,14 @@ html, body {
     border-radius: 24px;
     z-index: 10;
 }
+#notice {
+    position: absolute; z-index: 11;
+    left: 50%; top: 50%; width: 1100px;
+    margin: -170px 0 0 -550px; padding: 40px 50px; box-sizing: border-box;
+    text-align: center; color: #fff; font: 38px sans-serif;
+    background: rgba(40, 20, 20, 0.94); border-radius: 24px;
+}
+#notice small { display: block; font-size: 28px; color: #ccc; margin-top: 18px; }
 #pin b { display: block; font-size: 150px; letter-spacing: 40px; margin: 20px 0 10px 40px; }
 #pin small { display: block; font-size: 28px; color: #bbb; }
 video {
@@ -166,15 +174,26 @@ function callLuna(uri, params, done) {
 }
 
 /* Screen-off standby: the panel goes off and AirPlay stays on. A phone
- * connecting, or any remote key, brings the picture back. */
+ * connecting, or any remote key, brings the picture back. turnOffScreen is
+ * on the private bus, so the rooted RPiPlay makes the call for us. */
 function screenOff() {
-    callLuna("luna://com.webos.service.tvpower/power/turnOffScreen", {}, function (r) {
+    callService("screenOff", {}, function (r) {
         if (r && r.returnValue) return;
-        var el = document.getElementById("status");
-        if (el) el.innerHTML = "The screen could not be turned off<small>" +
-            ((r && r.errorText) || "No answer from the TV's power service.") + "</small>";
+        menuNote = (r && r.errorText) || "The screen could not be turned off.";
+        renderMenu();
     });
 }
+
+/* Minutes without a remote key or AirPlay before the screen goes off */
+var IDLE = [0, 15, 30, 60, 120, 240];
+function airplayIdleOff() {
+    var v = parseInt(setting("airplayIdleOff", "0"), 10);
+    return IDLE.indexOf(v) >= 0 ? v : 0;
+}
+function idleLabel(m) {
+    return !m ? "Never" : m < 60 ? "After " + m + " minutes" : "After " + (m / 60) + (m === 60 ? " hour" : " hours");
+}
+var serviceMode = null;     /* "root" when the boot chain runs RPiPlay */
 
 /* --- Settings: who may mirror -------------------------------------------
  * pin         a code on the TV the first time a device mirrors (default)
@@ -214,10 +233,12 @@ var menuNote = "";
 
 function menuRows() {
     var a = setting("airplayAccess", "pin");
-    var rows = [
-        { id: "screen", label: "Turn the screen off", value: "" },
-        { id: "access", label: "Who can mirror", value: accessLabel(a) }
-    ];
+    var rows = [];
+    if (serviceMode === "root") {
+        rows.push({ id: "screen", label: "Turn the screen off now", value: "" });
+        rows.push({ id: "idle", label: "Turn the screen off when idle", value: idleLabel(airplayIdleOff()) });
+    }
+    rows.push({ id: "access", label: "Who can mirror", value: accessLabel(a) });
     if (a === "password") rows.push({ id: "password", label: "Password", value: "" });
     if (a === "pin" || a === "password") rows.push({ id: "forget", label: "Forget paired devices", value: "" });
     return rows;
@@ -228,6 +249,7 @@ function renderMenu() {
     if (!el) return;
     var rows = menuRows();
     if (menuSel >= rows.length) menuSel = rows.length - 1;
+    if (menuSel < 0) menuSel = 0;
     var html = "";
     rows.forEach(function (r, i) {
         html += '<div class="row' + (i === menuSel ? " sel" : "") + '">' + r.label;
@@ -240,6 +262,7 @@ function renderMenu() {
     });
     var hints = {
         screen: "AirPlay stays on and turns the screen back on. Any remote key does too.",
+        idle: "OK to change. No remote key and no AirPlay for this long; a message warns a minute before.",
         access: "OK to change. Paired devices need no code next time.",
         password: "Letters and digits. OK to type it, OK again to save.",
         forget: "Every device will need a code (or the password) again."
@@ -251,7 +274,7 @@ function renderMenu() {
 }
 
 function applyAccess() {
-    callService("start", { name: airplayName(), access: airplayAccess(), password: airplayPassword() },
+    callService("start", settingsPayload(),
         function (r) {
             if (r && r.returnValue === false) menuNote = "The setting could not be saved.";
             renderMenu();
@@ -285,11 +308,17 @@ function menuActivate() {
         saveSetting("airplayAccess", a);
         if (a === "password" && !airplayPassword()) menuNote = "Choose a password below; until then a code is used.";
         applyAccess();
+    } else if (row.id === "idle") {
+        var m = IDLE[(IDLE.indexOf(airplayIdleOff()) + 1) % IDLE.length];
+        saveSetting("airplayIdleOff", String(m));
+        applyAccess();
     } else if (row.id === "password") {
+        /* no redraw here: it would replace the box we just focused */
         var pw = document.getElementById("pw");
         if (pw) pw.focus();
+        return;
     } else if (row.id === "forget") {
-        callService("forget", {}, function (r) {
+        callService("forget", settingsPayload(), function (r) {
             menuNote = r && r.returnValue ? "Paired devices forgotten." : "Could not forget the paired devices.";
             renderMenu();
         });
@@ -310,6 +339,10 @@ document.addEventListener("keydown", function (e) {
     else if (e.keyCode === 40) { menuSel = (menuSel + 1) % n; menuNote = ""; renderMenu(); e.preventDefault(); }
     else if (e.keyCode === 13) { e.preventDefault(); menuActivate(); }
 }, true);
+
+function settingsPayload() {
+    return { name: airplayName(), access: airplayAccess(), password: airplayPassword(), idleOff: airplayIdleOff() };
+}
 
 function airplayName() {
     try { return localStorage.getItem("airplayName") || "LG TV"; } catch (e) { return "LG TV"; }
@@ -336,12 +369,13 @@ function showStatus(r) {
     } else {
         line = "AirPlay is starting\u2026";
     }
+    serviceMode = r && r.returnValue ? r.mode : null;
     el.innerHTML = line + "<small>" + more + "</small>" + (r && r.returnValue ? '<div id="menu"></div>' : "");
     renderMenu();
 }
 
 function startAirplay(manual) {
-    callService("start", { name: airplayName(), access: airplayAccess(), password: airplayPassword() }, function (r) {
+    callService("start", settingsPayload(), function (r) {
         if (manual) showStatus(r);
     });
 }
@@ -387,8 +421,62 @@ function showPin(code) {
     pinTimer = setTimeout(function () { showPin(""); }, 120000);
 }
 
+/* {"notice":"restart"}: LG's media pipeline never opened its port. On
+ * webOS 2 that happens after the system bus reloads its permissions (an
+ * app with a service was installed or updated) and only a restart clears
+ * it. Rooted, OK asks RPiPlay to restart the TV. */
+var noticeRooted = false;
+function showNotice(rooted) {
+    var el = document.getElementById("notice");
+    if (!el) {
+        el = document.createElement("div");
+        el.id = "notice";
+        document.body.appendChild(el);
+    }
+    noticeRooted = !!rooted;
+    el.innerHTML = "The TV\u2019s video player didn\u2019t start" +
+        "<small>This usually happens after an app is installed or updated. Restarting the TV fixes it.</small>" +
+        "<small>" + (rooted ? "Press OK to restart the TV now, or Back to close this." :
+                              "Turn the TV off and on again, then mirror again.") + "</small>";
+}
+function hideNotice() {
+    var el = document.getElementById("notice");
+    if (el) el.parentNode.removeChild(el);
+}
+function restartTv() {
+    var el = document.getElementById("notice");
+    if (!el || !noticeRooted) return;
+    el.innerHTML = "Restarting the TV\u2026";
+    callService("restartTv", {}, function (r) {
+        if (!r || !r.returnValue) el.innerHTML = "The TV could not be restarted<small>Turn it off and on again.</small>";
+    });
+}
+/* the Magic Remote's OK is a click while its pointer is showing */
+document.addEventListener("click", function (e) {
+    if (!document.getElementById("notice")) return;
+    e.preventDefault();
+    restartTv();
+}, true);
+document.addEventListener("keydown", function (e) {
+    var el = document.getElementById("notice");
+    if (!el) return;
+    if (e.keyCode === 13 && noticeRooted) {
+        e.preventDefault();
+        e.stopPropagation();
+        restartTv();
+    } else if (e.keyCode === 461 || e.keyCode === 8 || e.keyCode === 27) {   /* Back */
+        e.preventDefault();
+        e.stopPropagation();
+        hideNotice();
+    }
+}, true);
+
 function startPlayer() {
     var lp = launchParams();
+    if (lp.notice === "restart") {
+        showNotice(lp.rooted);
+        return;
+    }
     if (typeof lp.pin === "string") {
         showPin(lp.pin);
         return;

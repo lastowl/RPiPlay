@@ -26,6 +26,10 @@
 #include <time.h>
 #include <pthread.h>
 #include <dirent.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stdlib.h>
+#include <linux/input.h>
 #include <sys/stat.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -219,6 +223,124 @@ static void restore_screen(void) {
     if (!screen_woken) return;
     screen_woken = 0;
     luna_send("luna://com.webos.service.tvpower/power/turnOffScreen", "{}");
+}
+
+/*
+ * Screen thread (root only: the tvpower calls are on the private bus).
+ *  - The app's "Turn the screen off now" leaves SCREEN_REQUEST in /tmp (its
+ *    service cannot make the call itself); we make it.
+ *  - RPIPLAY_IDLE_OFF=<minutes>: with no remote key (IR, Magic Remote, LG's
+ *    phone app: read from /dev/input, never grabbed) and no AirPlay
+ *    connection for that long, the screen goes off, with a toast a minute
+ *    before. A key turns it back on (tvpowerd), and so does a phone.
+ */
+#define SCREEN_REQUEST "/tmp/rpiplay-screen-off"
+#define REBOOT_REQUEST "/tmp/rpiplay-reboot"
+#define NOTICE_MS 120000
+static volatile long long notice_ms;   /* when the "restart the TV" message was shown */
+#define MAX_INPUTS 32
+static volatile int activity_s;
+
+static int mono_s(void) {
+    return (int)(now_ms() / 1000);
+}
+
+static int screen_is_on(void) {
+    char out[256];
+    if (!webos_bus_call("luna://com.webos.service.tvpower/power/getPowerState", "{}", out, sizeof(out), 3000))
+        return 0;
+    return strstr(out, "\"Active\"") != NULL;
+}
+
+static void screen_off_now(const char *why) {
+    printf("[webos-video] screen off (%s)\n", why);
+    luna_send("luna://com.webos.service.tvpower/power/turnOffScreen", "{}");
+}
+
+static int open_inputs(struct pollfd *fds) {
+    int n = 0;
+    for (int i = 0; i < MAX_INPUTS; i++) {
+        char path[32];
+        snprintf(path, sizeof(path), "/dev/input/event%d", i);
+        int fd = open(path, O_RDONLY | O_NONBLOCK);
+        if (fd < 0) continue;
+        fds[n].fd = fd;
+        fds[n].events = POLLIN;
+        n++;
+    }
+    return n;
+}
+
+static void *screen_thread(void *arg) {
+    video_renderer_webos_t *r = arg;
+    const char *e = getenv("RPIPLAY_IDLE_OFF");
+    int idle_s = e ? atoi(e) * 60 : 0;
+    struct pollfd fds[MAX_INPUTS];
+    int n = 0, warned = 0, done = 0;
+    if (idle_s < 0 || idle_s > 24 * 3600) idle_s = 0;
+    if (idle_s) {
+        n = open_inputs(fds);
+        printf("[webos-video] screen off after %d min idle (%d input devices)\n", idle_s / 60, n);
+        fflush(stdout);
+    }
+    unlink(SCREEN_REQUEST);
+    unlink(REBOOT_REQUEST);
+    activity_s = mono_s();
+    for (;;) {
+        if (n > 0 && poll(fds, n, 1000) > 0) {
+            for (int i = 0; i < n; i++) {
+                if (fds[i].fd < 0 || !fds[i].revents) continue;
+                struct input_event ev[16];
+                ssize_t got = read(fds[i].fd, ev, sizeof(ev));
+                if (got <= 0 && (fds[i].revents & (POLLERR | POLLHUP))) {
+                    close(fds[i].fd);
+                    fds[i].fd = -1;     /* ignored by poll */
+                    continue;
+                }
+                for (int k = 0; k < (int)(got / (ssize_t)sizeof(ev[0])); k++)
+                    if (ev[k].type == EV_KEY || ev[k].type == EV_REL) activity_s = mono_s();
+            }
+        } else if (n <= 0) {
+            sleep(1);
+        }
+        if (access(REBOOT_REQUEST, F_OK) == 0) {
+            unlink(REBOOT_REQUEST);
+            long long shown = notice_ms;
+            if (shown && now_ms() - shown < NOTICE_MS) {
+                printf("[webos-video] restarting the TV (asked from the stuck-player message)\n");
+                fflush(stdout);
+                sync();
+                if (system("reboot") != 0) printf("[webos-video] reboot failed\n");
+            } else {
+                printf("[webos-video] restart request ignored (no stuck-player message showing)\n");
+            }
+            fflush(stdout);
+        }
+        if (access(SCREEN_REQUEST, F_OK) == 0) {
+            unlink(SCREEN_REQUEST);
+            screen_off_now("asked by the app");
+            done = 1;
+        }
+        if (!idle_s) continue;
+        pthread_mutex_lock(&r->lock);
+        if (r->connections > 0) activity_s = mono_s();
+        pthread_mutex_unlock(&r->lock);
+        int idle = mono_s() - activity_s;
+        if (idle < idle_s - 60) {
+            warned = done = 0;
+        } else if (!warned && idle < idle_s) {
+            warned = 1;
+            if (screen_is_on())
+                luna_send("luna://com.webos.notification/createToast",
+                          "{\"sourceId\":\"" APP_ID "\",\"message\":\"The screen turns off in a minute. "
+                          "Press any key to keep it on. AirPlay stays on.\"}");
+        } else if (!done && idle >= idle_s) {
+            done = 1;
+            if (screen_is_on()) screen_off_now("idle");
+        }
+        fflush(stdout);
+    }
+    return NULL;
 }
 
 /* AirPlay password in "random" mode (rpiplay.cpp display_pin): the player
@@ -825,6 +947,9 @@ video_renderer_t *video_renderer_gstreamer_init(logger_t *logger, video_renderer
     pthread_t events;
     if (pthread_create(&events, NULL, app_event_thread, renderer) == 0)
         pthread_detach(events);
+    pthread_t screen;
+    if (getuid() == 0 && pthread_create(&screen, NULL, screen_thread, renderer) == 0)
+        pthread_detach(screen);
 
     printf("[webos-video] init complete\n");
     fflush(stdout);
@@ -1000,6 +1125,19 @@ void video_renderer_webos_update_background(video_renderer_t *renderer, int type
             if (!ready) {
                 printf("[webos-video] TV pipeline not ready after %ds, continuing\n",
                        TV_READY_TIMEOUT_SECONDS);
+                pthread_mutex_lock(&r->lock);
+                int never_bound = !r->bound_ms;
+                pthread_mutex_unlock(&r->lock);
+                if (never_bound) {
+                    /* LG's pipeline is stuck (webOS 2: after a bus permission
+                     * reload), so say so instead of a black screen */
+                    char payload[160];
+                    snprintf(payload, sizeof(payload),
+                             "{\"id\":\"" APP_ID "\",\"params\":{\"notice\":\"restart\",\"rooted\":%s}}",
+                             getuid() == 0 ? "true" : "false");
+                    notice_ms = now_ms();
+                    luna_send("luna://com.webos.applicationManager/launch", payload);
+                }
                 fflush(stdout);
             }
             return;

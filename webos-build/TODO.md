@@ -61,7 +61,24 @@ variant and its error analysis): `webos-build/LATENCY-MEASUREMENTS.md`.
 
 ## Open issues
 
-0. **Media-pipeline wedging (observed 2026-10-31 evening)**
+0. **Black screen until a restart: cause found (2026-12-12)**
+   webOS 2.2's bus (ls-hubd) loses the permission that lets LG's media
+   pipeline talk to umediaserver whenever it reloads its permission files:
+   `ls-control scan-services` reproduces it every time, and installing or
+   updating any app with a service (ours, the Homebrew Channel's) does the
+   same reload. Every pipeline after that logs `LSHUB_NO_INB_PERMS` /
+   `LSHUB_NO_OUT_PERMS` (com.webos.pipeline.* to com.webos.pipelinectrl.*),
+   never opens UDP 5000, and the screen stays black. Not cleared by
+   `ls-control scan-services` / `scan-volatile-dirs`, restarting
+   umediaserver, or killing QtWebProcess; a restart clears it. Not caused
+   by screen off/on or by connections dropped while the player starts
+   (both tested on a clean boot).
+   Handling (1.4.0): when the pipeline never binds within 10 s RPiPlay shows
+   "The TV's video player didn't start" with "Press OK to restart the TV
+   now" (rooted; honoured only while the message shows), and install-ipk.sh
+   reminds you to restart. The case below is probably a heavier form.
+
+0b. **Media-pipeline wedging (observed 2026-10-31 evening)**
    Symptom: after a session of app restarts/decoder experiments, AirPlay
    still connects (session, app launch, `loadedmetadata`/`umsmediainfo`
    all normal) but the player page shows the splash forever: the TV-side

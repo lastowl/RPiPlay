@@ -416,13 +416,18 @@ raop_handler_pairverify(raop_conn_t *conn,
                 ed25519_pk_to_base64(data + 4 + X25519_KEY_SIZE, &pk64);
                 int known = pk64 && registry_has(raop, pk64);
                 free(pk64);
-                if (!known) {
+                if (!known && raop->access == RAOP_ACCESS_PASSWORD) {
+                    /* not refused: the password is asked for at SETUP */
+                    logger_log(raop->logger, LOGGER_INFO, "AirPlay access: unpaired device, password needed");
+                } else if (!known) {
                     logger_log(raop->logger, LOGGER_INFO, "AirPlay access: device not paired (or forgotten)");
                     http_response_set_status(response, "RTSP/1.0", 470, "Connection Authorization Required");
                     return;
                 }
-                logger_log(raop->logger, LOGGER_INFO, "AirPlay access: paired device");
-                conn->pin_paired = 1;
+                if (known) {
+                    logger_log(raop->logger, LOGGER_INFO, "AirPlay access: paired device");
+                    conn->pin_paired = 1;
+                }
             }
             *response_data = malloc(sizeof(public_key) + sizeof(signature));
             if (*response_data) {

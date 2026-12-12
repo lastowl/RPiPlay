@@ -274,6 +274,15 @@ path using StarfishMediaAPIs (direct H.264 feed) is planned — see
 - Volume control: iPhone slider drives TV volume (0-100, custom curve)
 - Rotation: handled automatically (app relaunch + GOP replay, ~0.3-1 s)
 
+## After installing or updating: restart the TV
+
+On webOS 2 installing or updating any app that has a background service
+(this one, the Homebrew Channel) makes the system reload its permissions,
+which leaves LG's video player stuck until the TV restarts: mirroring
+connects but the screen stays black. Restart the TV once after installing.
+If you forget, the app says so when you mirror and, on a rooted TV, offers
+to restart it with OK.
+
 ## Related projects
 
 - **[danlflh/uxplay-webos](https://github.com/danlflh/uxplay-webos)** — an

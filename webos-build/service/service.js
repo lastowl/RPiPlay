@@ -10,16 +10,18 @@
  * On a rooted TV the boot chain already runs rpiplay as root; the service
  * then starts nothing, so AirPlay is never advertised twice.
  *
- * Methods: start {name, access, password}, forget, stop, status. The app
+ * Methods: start {name, access, password, idleOff}, forget, screenOff,
+ * restartTv, stop, status. The app
  * calls start when it opens.
  *
  * Access (who may mirror): open, pin (a code on the TV, once per device),
- * pin-always (a code every session) or password. Rooted, the settings go to
- * persist/rpiplay-app.conf, which the boot chain's rpiplay-start.sh reads and
- * watches; it keeps the file write-only for apps. Without root they go to
+ * pin-always (a code every session) or password. This service runs in a
+ * jail: of the real filesystem it sees only /tmp, /media/internal and its own
+ * folder. Rooted, the settings go to /tmp/rpiplay-app.req (0600, renamed into
+ * place); the boot chain's rpiplay-start.sh takes it, keeps only valid lines,
+ * and moves them to persist/rpiplay-app.conf. Without root they go to
  * rpiplay's environment, and its pairing key and paired-devices list live in
- * /media/developer/temp/rpiplay (the only lasting place this service may
- * write).
+ * /media/internal/.rpiplay (0700).
  *
  * Strict ES5: node 0.10 on webOS 2.
  */
@@ -39,9 +41,10 @@ var wanted = false;         // start was asked for and stop was not
 var name = DEFAULT_NAME;
 var access = 'pin';
 var password = '';
-var APPCONF = '/media/developer/persist/rpiplay-app.conf';
-var DATA = '/media/developer/temp/rpiplay';
-var LAST = DATA + '/app.conf.last';   /* what was last written to APPCONF */
+var idleOff = 0;            /* minutes; rooted only (the screen calls are private) */
+var SCREEN_REQUEST = '/tmp/rpiplay-screen-off';   /* rooted rpiplay polls for it */
+var REQUEST = '/tmp/rpiplay-app.req';
+var DATA = '/media/internal/.rpiplay';
 var log = [];
 var calls = 0;
 var keepAlive = null;
@@ -153,24 +156,21 @@ function dataDir() {
 
 function confText(forget) {
     return 'access=' + access + '\n' + (password ? 'password=' + password + '\n' : '') +
+        'idleoff=' + idleOff + '\n' +
         (forget ? 'forget=' + forget + '\n' : '');
 }
 
-/* Rooted: hand the settings to rpiplay-start.sh, only when they change (it
- * restarts RPiPlay on every write). The file is write-only for us. */
+/* Rooted: hand the settings to rpiplay-start.sh, which restarts RPiPlay
+ * only if they differ from what it has. */
 function writeRootedConf(forget) {
-    var text = confText(forget);
-    var last = '';
-    try { last = fs.readFileSync(LAST, 'utf8'); } catch (e) {}
-    if (!forget && text === last) return true;
+    var tmp = REQUEST + '.' + process.pid;
     try {
-        fs.writeFileSync(APPCONF, text);
+        try { fs.unlinkSync(tmp); } catch (e) {}
+        fs.writeFileSync(tmp, confText(forget), { mode: 384, flag: 'wx' });   /* 0600 */
+        fs.renameSync(tmp, REQUEST);
     } catch (e2) {
-        note('cannot write ' + APPCONF + ': ' + e2.message);
+        note('cannot write ' + REQUEST + ': ' + e2.message);
         return false;
-    }
-    if (dataDir()) {
-        try { fs.writeFileSync(LAST, confText(null)); } catch (e3) {}
     }
     return true;
 }
@@ -185,6 +185,11 @@ function takeSettings(payload) {
     }
     if (typeof pw === 'string' && /^[A-Za-z0-9]{0,32}$/.test(pw) && pw !== password) {
         password = pw;
+        changed = true;
+    }
+    var m = payload && payload.idleOff;
+    if (typeof m === 'number' && [0, 15, 30, 60, 120, 240].indexOf(m) >= 0 && m !== idleOff) {
+        idleOff = m;
         changed = true;
     }
     return changed;
@@ -220,6 +225,7 @@ service.register('start', function (message) {
 
 /* Forget every paired device: each must enter a code again */
 service.register('forget', function (message) {
+    takeSettings(message.payload);     /* the app's current settings, kept */
     if (rootedRpiplay()) {
         var ok = writeRootedConf(String(Date.now()));
         return message.respond({ returnValue: ok });
@@ -227,6 +233,32 @@ service.register('forget', function (message) {
     try { fs.unlinkSync(DATA + '/paired'); } catch (e) {}
     if (child) child.kill();
     note('paired devices forgotten');
+    message.respond({ returnValue: true });
+});
+
+/* Screen off now, AirPlay stays on. Only the rooted rpiplay can do it. */
+service.register('screenOff', function (message) {
+    if (!rootedRpiplay())
+        return message.respond({ returnValue: false, errorText: 'Turning the screen off needs a rooted TV.' });
+    try {
+        fs.writeFileSync(SCREEN_REQUEST, '1', { flag: 'wx' });
+    } catch (e) {
+        if (e.code !== 'EEXIST')
+            return message.respond({ returnValue: false, errorText: 'Could not ask AirPlay: ' + e.message });
+    }
+    message.respond({ returnValue: true });
+});
+
+/* Restart the TV, offered when LG's media pipeline is stuck. rpiplay (root)
+ * honours the request only while it is showing that message. */
+service.register('restartTv', function (message) {
+    if (!rootedRpiplay())
+        return message.respond({ returnValue: false, errorText: 'Restarting the TV needs a rooted TV.' });
+    try {
+        fs.writeFileSync('/tmp/rpiplay-reboot', '1', { flag: 'wx' });
+    } catch (e) {
+        if (e.code !== 'EEXIST') return message.respond({ returnValue: false, errorText: e.message });
+    }
     message.respond({ returnValue: true });
 });
 
