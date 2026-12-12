@@ -66,8 +66,8 @@ Without root, install the same `.ipk` with the webOS SDK's `ares-install`
 or a dev-mode installer, and open **AirPlay Mirror** on the TV.
 
 With the [Homebrew Channel](https://www.webosbrew.org), add the repository
-`https://lastowl.github.io/RPiPlay/apps.json` in its settings and install
-AirPlay Mirror from there.
+`https://lastowl.github.io/RPiPlay/apps.json` in its settings (capitals
+matter: `rpiplay` gives "404") and install AirPlay Mirror from there.
 
 Full instructions, including building from source with Docker, are in
 [webos-build/INSTALL.md](webos-build/INSTALL.md).

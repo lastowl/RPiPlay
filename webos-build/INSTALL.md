@@ -92,8 +92,9 @@ so opening the app never makes the TV appear twice.
 ### From the Homebrew Channel
 
 In the Homebrew Channel's settings, add the repository
-`https://lastowl.github.io/RPiPlay/apps.json`, then install **AirPlay
-Mirror**. It runs as above: open it once after switching the TV on.
+`https://lastowl.github.io/RPiPlay/apps.json` (the capitals in `RPiPlay`
+matter: lowercase gives "404"), then install **AirPlay Mirror**. Selecting
+a repository in that settings list removes it. It runs as above: open it once after switching the TV on.
 
 Releasing: after a release is published, regenerate the repository from the
 release's own `.ipk` (its size and SHA-256 go in the manifest) with
