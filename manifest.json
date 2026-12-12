@@ -1,15 +1,15 @@
 {
  "id": "com.rpiplay.airplay",
- "version": "1.3.1",
+ "version": "1.3.2",
  "type": "web",
  "title": "RPiPlay AirPlay Mirror",
  "appDescription": "AirPlay screen mirroring from an iPhone or iPad, with sound.",
  "iconUri": "https://lastowl.github.io/RPiPlay/largeIcon.png",
  "sourceUrl": "https://github.com/lastowl/RPiPlay",
  "rootRequired": "optional",
- "ipkUrl": "https://github.com/lastowl/RPiPlay/releases/download/v1.3.1/com.rpiplay.airplay_1.3.1_all.ipk",
+ "ipkUrl": "https://github.com/lastowl/RPiPlay/releases/download/v1.3.2/com.rpiplay.airplay_1.3.2_all.ipk",
  "ipkHash": {
-  "sha256": "f29032f4a26e4f46c7d645f5fe303d2d53a184c1f8a22dec1bd07d654dfc9fbd"
+  "sha256": "d2b9372b54864d6aa752bfc34cc0dfcfa72487b931652e0e63832986698a9b6d"
  },
- "ipkSize": 1973440
+ "ipkSize": 1973480
 }
