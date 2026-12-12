@@ -32,7 +32,7 @@ usage: rpiplay-webos <command> ...
                               the keep-awake loop, and start AirPlay
   ipk                         print the package's path, to install it without
                               root with your dev-mode tool (ares-install etc.),
-                              then open "AirPlay Mirror" on the TV
+                              then open "RPiPlay AirPlay Mirror" on the TV
   wake <tv-ip> <tv-mac>       wake the TV from standby (Wake-on-LAN; needs
                               "Mobile TV On" in its network settings)
   safety                      print what the rooted install changes on the

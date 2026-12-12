@@ -71,7 +71,7 @@ root and no changes outside the app:
 1. Install `com.rpiplay.airplay_<version>_all.ipk` the way you install any
    dev-mode app, e.g. with the webOS SDK:
    `ares-install --device <your-tv> com.rpiplay.airplay_<version>_all.ipk`.
-2. Open **AirPlay Mirror** from the TV's apps. It says "AirPlay is on as
+2. Open **RPiPlay AirPlay Mirror** from the TV's apps. It says "AirPlay is on as
    "LG TV"" and the TV appears in Screen Mirroring on your iPhone.
 3. Press Back or Home: AirPlay stays on until the TV is switched off. After
    switching the TV on, open the app once more.
@@ -93,7 +93,7 @@ so opening the app never makes the TV appear twice.
 
 In the Homebrew Channel's settings, add the repository
 `https://lastowl.github.io/RPiPlay/apps.json` (the capitals in `RPiPlay`
-matter: lowercase gives "404"), then install **AirPlay Mirror**. Selecting
+matter: lowercase gives "404"), then install **RPiPlay AirPlay Mirror**. Selecting
 a repository in that settings list removes it. It runs as above: open it once after switching the TV on.
 
 Releasing: after a release is published, regenerate the repository from the

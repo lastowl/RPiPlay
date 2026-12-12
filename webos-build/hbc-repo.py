@@ -3,8 +3,8 @@
 
 usage: hbc-repo.py <ipk> <out-dir>
 
-Writes apps.json (the index the Homebrew Channel reads), manifest.json and
-icon.png into out-dir, for the gh-pages branch that serves
+Writes apps.json (the index the Homebrew Channel reads), manifest.json, the
+icons and description.html (from hbc-description.html) into out-dir, for the gh-pages branch that serves
 https://lastowl.github.io/RPiPlay/apps.json. The ipk must be the exact file
 attached to the GitHub release v<version>: its size and SHA-256 go in the
 manifest, and the TV refuses a download that does not match.
@@ -36,10 +36,8 @@ def main():
         "version": info["version"],
         "type": info["type"],
         "title": info["title"],
-        "appDescription": "AirPlay screen mirroring from an iPhone or iPad, with sound. "
-                          "Without root, open the app once after switching the TV on; "
-                          "on a rooted TV it can start at boot (see the install guide).",
-        "iconUri": SITE + "/icon.png",
+        "appDescription": "AirPlay screen mirroring from an iPhone or iPad, with sound.",
+        "iconUri": SITE + "/largeIcon.png",
         "sourceUrl": REPO,
         "rootRequired": "optional",
         "ipkUrl": "%s/releases/download/v%s/%s" % (REPO, info["version"], name),
@@ -58,6 +56,7 @@ def main():
             "pool": "main",
             "category": "multimedia",
             "shortDescription": "AirPlay mirroring from iPhone and iPad (tested on webOS 2.2)",
+            "fullDescriptionUrl": SITE + "/description.html",
         }],
     }
     os.makedirs(out, exist_ok=True)
@@ -65,7 +64,9 @@ def main():
         with open(os.path.join(out, fname), "w") as f:
             json.dump(obj, f, indent=1)
             f.write("\n")
-    shutil.copy(os.path.join(HERE, "app", "icon.png"), os.path.join(out, "icon.png"))
+    for icon in ("icon.png", "largeIcon.png"):
+        shutil.copy(os.path.join(HERE, "app", icon), os.path.join(out, icon))
+    shutil.copy(os.path.join(HERE, "hbc-description.html"), os.path.join(out, "description.html"))
     print("wrote %s/apps.json for %s %s" % (out, info["id"], info["version"]))
 
 
