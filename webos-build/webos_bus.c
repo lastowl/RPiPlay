@@ -104,7 +104,10 @@ int webos_bus_helper(void) {
 
 static int call_luna_send(const char *uri, const char *payload, char *out, int out_len, int timeout_ms) {
     char cmd[640];
-    snprintf(cmd, sizeof(cmd), "luna-send -n 1 -w %d %s '%s' 2>/dev/null", timeout_ms, uri, payload);
+    /* the notification service wants a known app as the sender ("Unknown
+     * Source" otherwise); other calls go out as before */
+    const char *as = strstr(uri, "com.webos.notification/") ? "-a com.rpiplay.airplay " : "";
+    snprintf(cmd, sizeof(cmd), "luna-send -n 1 -w %d %s%s '%s' 2>/dev/null", timeout_ms, as, uri, payload);
     FILE *fp = popen(cmd, "r");
     if (!fp) return 0;
     char line[REPLY_MAX];
