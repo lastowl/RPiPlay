@@ -100,10 +100,10 @@ Tested on the 49UF850V (webOS 2.2.3) with Homebrew Channel 0.8.0: the
 Channel installs, its service runs as root after its `elevate-service`, and
 launching the app from it and mirroring works.
 
-**On a webOS 2 TV rooted with lg-webos2-root**, nothing runs the Channel's
-boot script at power-on, so the Channel runs it the first time you open it
-after each power-on. By default that script starts a **root telnet server
-with no password** on port 23, and sets the root password to `alpine` if
+**On a webOS 2 TV rooted with lg-webos2-root**, the first time you open the
+Channel it runs its boot script, and registers it with the TV's activity
+manager to run at every power-on after that. By default that script starts a
+**root telnet server with no password** on port 23, and sets the root password to `alpine` if
 `/home/root/.ssh/authorized_keys` is missing. Before opening the Channel the
 first time, over root ssh:
 
