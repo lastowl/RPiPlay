@@ -96,6 +96,24 @@ In the Homebrew Channel's settings, add the repository
 matter: lowercase gives "404"), then install **RPiPlay AirPlay Mirror**. Selecting
 a repository in that settings list removes it. It runs as above: open it once after switching the TV on.
 
+Tested on the 49UF850V (webOS 2.2.3) with Homebrew Channel 0.8.0: the
+Channel installs, its service runs as root after its `elevate-service`, and
+launching the app from it and mirroring works.
+
+**On a webOS 2 TV rooted with lg-webos2-root**, nothing runs the Channel's
+boot script at power-on, so the Channel runs it the first time you open it
+after each power-on. By default that script starts a **root telnet server
+with no password** on port 23, and sets the root password to `alpine` if
+`/home/root/.ssh/authorized_keys` is missing. Before opening the Channel the
+first time, over root ssh:
+
+```sh
+touch /var/luna/preferences/webosbrew_telnet_disabled     # the Channel's Telnet switch, off
+mkdir -p /home/root/.ssh && chmod 700 /home/root/.ssh
+cp /media/developer/persist/root_authorized_keys /home/root/.ssh/authorized_keys
+chmod 600 /home/root/.ssh/authorized_keys
+```
+
 Releasing: after a release is published, regenerate the repository from the
 release's own `.ipk` (its size and SHA-256 go in the manifest) with
 `webos-build/hbc-repo.py <ipk> <dir>` and commit the result to the
