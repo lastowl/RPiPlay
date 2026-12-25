@@ -71,8 +71,7 @@ This is about the protocol only. What the TV itself can and cannot do is in
 | Volume and mute from the phone | ✅ | ✅ | |
 | TV volume shown on the phone | ✅ | ✅ | |
 | Title, artwork and progress | ✅ | ✅ | |
-| Play, pause, skip and seek from the TV remote | ✅ | ✅ | |
-| Remote-control data channel | – | 🧪 | |
+| Play, pause, skip and seek from the TV remote | ✅ | ✅ | Seeking was tried with a Mac |
 | **Mirroring** | | | |
 | H.264 up to 1080p60 | ✅ | ✅ | |
 | HEVC and larger sizes | – | ✅ | See [TV limits](#tv-limits) |
@@ -81,10 +80,10 @@ This is about the protocol only. What the TV itself can and cannot do is in
 | **Video and photos** | | | |
 | Video links: play, pause, seek, stop | ✅ | ✅ | AirPlay 1 needs open access |
 | HLS streams, H.264 | ✅ | ✅ | On-demand, in `.ts` form, with adaptive quality, captions and seeking |
-| HLS streams, HEVC up to 4K | 🧪 | ✅ | From the sending device, or from a server named in the `hls-origin` file |
-| HLS live streams | 🧪 | 🧪 | A short H.264 live test played. Rewinding live TV is not covered |
-| HLS streams in fragmented MP4 | 🧪 | ✅ | H.264. LG's player cannot read these, so they are repackaged on the TV without re-encoding. HEVC is not added yet |
-| HEVC video links, up to 4K | 🧪 | ✅ | Played from an iPhone and a Mac |
+| HLS streams, HEVC up to 4K | ✅ | ✅ | From the sending device, or from a server named in the `hls-origin` file. 4K takes several seconds to start |
+| HLS live streams | ✅ | ✅ | H.264 in `.ts` form. Rewinding within the stream works |
+| HLS streams in fragmented MP4 | ✅ | ✅ | H.264 and HEVC. LG's player cannot read these, so they are repackaged on the TV without re-encoding |
+| HEVC video links, up to 4K | ✅ | ✅ | Played from an iPhone and a Mac |
 | Video held on the sending device | – | ✅ | Tried with Safari on a Mac |
 | Queues and next item | – | ✅ | |
 | Subtitles and audio tracks | – | ✅ | |
