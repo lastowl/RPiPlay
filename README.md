@@ -58,6 +58,7 @@ is running. The standalone player accepts ALAC at 44.1 kHz, 16-bit stereo,
 with 352 samples per packet. The TV app plays the decoded PCM with Web Audio.
 This path is available in Developer Mode. Screen mirroring continues to use
 the existing Miracast player and AAC audio.
+AirPlay Music displays the track title and album whenever the sender supplies them.
 
 Standalone audio from an iPhone was verified on an LG 43UJ634V running
 webOS 3.9 (firmware 06.10.75) in Developer Mode, using the TV's speakers.

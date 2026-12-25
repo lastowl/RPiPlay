@@ -856,6 +856,15 @@ static void *app_event_thread(void *arg) {
             close(c);
             continue;
         }
+        if (!strncmp(msg, "music-meta/", 11)) {
+            char metadata[WEBOS_MUSIC_METADATA_SIZE];
+            int size = peer.sin_addr.s_addr == htonl(INADDR_LOOPBACK) ?
+                webos_music_read_metadata(msg + 11, metadata) : -1;
+            send_http(c, size < 0 ? "410 Gone" : "200 OK",
+                      "application/json; charset=utf-8", metadata, size < 0 ? 0 : size);
+            close(c);
+            continue;
+        }
         if (latency_test && !strcmp(msg, "time")) {
             char body[32];
             send_http(c, "200 OK", "text/plain", body, snprintf(body, sizeof(body), "%lld", now_ms()));

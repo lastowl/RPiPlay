@@ -53,6 +53,7 @@ struct raop_callbacks_s {
     /* Optional standalone ALAC renderer. Its handle belongs to one RTP stream. */
     void *(*alac_start)(void);
     void  (*alac_process)(void *stream, const unsigned char *data, unsigned int size);
+    void  (*alac_metadata)(void *stream, const unsigned char *data, unsigned int size);
     void  (*alac_flush)(void *stream);
     void  (*alac_stop)(void *stream);
 };

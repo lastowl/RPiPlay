@@ -13,6 +13,14 @@
 
 #define PCM_CAPACITY 11025
 #define MAX_ALAC_PACKET 32768
+#define MAX_DMAP_SIZE 65536
+
+typedef struct {
+    char title[WEBOS_MUSIC_TEXT_SIZE + 1];
+    char album[WEBOS_MUSIC_TEXT_SIZE + 1];
+    int has_title;
+    int has_album;
+} music_metadata_t;
 
 typedef struct {
     AVCodecContext *decoder;
@@ -23,6 +31,7 @@ typedef struct {
     unsigned read_pos;
     unsigned count;
     uint32_t generation;
+    music_metadata_t metadata;
     int reported_pcm;
     int reported_error;
 } music_stream_t;
@@ -123,6 +132,90 @@ void webos_alac_process(void *handle, const unsigned char *data, unsigned int si
         fflush(stdout);
         stream->reported_error = 1;
     }
+}
+
+static void copy_dmap_text(char *text, const unsigned char *value, size_t size) {
+    if (size > WEBOS_MUSIC_TEXT_SIZE) {
+        size = WEBOS_MUSIC_TEXT_SIZE;
+        while (size && (value[size] & 0xc0) == 0x80) size--;
+    }
+    memcpy(text, value, size);
+    text[size] = '\0';
+}
+
+/* DMAP records are a four-byte tag, a big-endian length and that many bytes. */
+static int parse_dmap(music_metadata_t *result, const unsigned char *data,
+                      size_t remaining, unsigned depth) {
+    if (depth > 4) return 0;
+    while (remaining >= 8) {
+        uint32_t length = AV_RB32(data + 4);
+        if (length > remaining - 8) return 0;
+        const unsigned char *value = data + 8;
+        if (!memcmp(data, "minm", 4)) {
+            copy_dmap_text(result->title, value, length);
+            result->has_title = 1;
+        } else if (!memcmp(data, "asal", 4)) {
+            copy_dmap_text(result->album, value, length);
+            result->has_album = 1;
+        } else if (!memcmp(data, "mlit", 4) || !memcmp(data, "mlcl", 4) ||
+                   !memcmp(data, "adbs", 4)) {
+            if (!parse_dmap(result, value, length, depth + 1)) return 0;
+        }
+        data += 8 + length;
+        remaining -= 8 + length;
+    }
+    return remaining == 0;
+}
+
+void webos_alac_metadata(void *handle, const unsigned char *data, unsigned int size) {
+    music_stream_t *stream = handle;
+    music_metadata_t next = {0};
+    if (!data || size > MAX_DMAP_SIZE || !parse_dmap(&next, data, size, 0) ||
+        (!next.has_title && !next.has_album)) return;
+
+    pthread_mutex_lock(&lock);
+    if (next.has_title) {
+        if (!next.has_album && strcmp(stream->metadata.title, next.title))
+            stream->metadata.album[0] = '\0';
+        strcpy(stream->metadata.title, next.title);
+    }
+    if (next.has_album) strcpy(stream->metadata.album, next.album);
+    pthread_mutex_unlock(&lock);
+}
+
+static char *write_json_string(char *out, const char *text) {
+    static const char hex[] = "0123456789abcdef";
+    *out++ = '"';
+    for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
+        if (*p < 0x20) {
+            memcpy(out, "\\u00", 4);
+            out[4] = hex[*p >> 4];
+            out[5] = hex[*p & 15];
+            out += 6;
+        } else {
+            if (*p == '"' || *p == '\\') *out++ = '\\';
+            *out++ = (char)*p;
+        }
+    }
+    *out++ = '"';
+    return out;
+}
+
+int webos_music_read_metadata(const char *token, char *response) {
+    pthread_mutex_lock(&lock);
+    music_stream_t *stream = active_stream;
+    if (!stream || strcmp(token, stream->token) != 0) {
+        pthread_mutex_unlock(&lock);
+        return -1;
+    }
+    char *out = response;
+    memcpy(out, "{\"title\":", 9);
+    out = write_json_string(out + 9, stream->metadata.title);
+    memcpy(out, ",\"album\":", 9);
+    out = write_json_string(out + 9, stream->metadata.album);
+    *out++ = '}';
+    pthread_mutex_unlock(&lock);
+    return (int)(out - response);
 }
 
 void webos_alac_flush(void *handle) {

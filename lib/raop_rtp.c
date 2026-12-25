@@ -335,7 +335,9 @@ raop_rtp_process_events(raop_rtp_t *raop_rtp, void *cb_data)
     }
 
     if (metadata != NULL) {
-        if (raop_rtp->callbacks.audio_set_metadata) {
+        if (raop_rtp->alac_stream && raop_rtp->callbacks.alac_metadata) {
+            raop_rtp->callbacks.alac_metadata(raop_rtp->alac_stream, metadata, metadata_len);
+        } else if (raop_rtp->callbacks.audio_set_metadata) {
             raop_rtp->callbacks.audio_set_metadata(raop_rtp->callbacks.cls, metadata, metadata_len);
         }
         free(metadata);
@@ -611,11 +613,12 @@ raop_rtp_set_metadata(raop_rtp_t *raop_rtp, const char *data, int datalen)
         return;
     }
     metadata = malloc(datalen);
-    assert(metadata);
+    if (!metadata) return;
     memcpy(metadata, data, datalen);
 
     /* Set metadata in thread instead */
     MUTEX_LOCK(raop_rtp->run_mutex);
+    free(raop_rtp->metadata);
     raop_rtp->metadata = metadata;
     raop_rtp->metadata_len = datalen;
     MUTEX_UNLOCK(raop_rtp->run_mutex);

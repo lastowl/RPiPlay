@@ -403,6 +403,7 @@ int start_server(std::vector<char> hw_addr, std::string name, bool debug_log,
 #ifdef HAS_WEBOS_ALAC
     raop_cbs.alac_start = webos_alac_start;
     raop_cbs.alac_process = webos_alac_process;
+    raop_cbs.alac_metadata = webos_alac_metadata;
     raop_cbs.alac_flush = webos_alac_flush;
     raop_cbs.alac_stop = webos_alac_stop;
 #endif

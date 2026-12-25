@@ -22,6 +22,9 @@ html, body {
 }
 #status { top: 22%; }
 #status small { display: block; font-size: 28px; color: #bbb; margin-top: 18px; }
+#status.music { top: 30%; padding: 0 80px; font-size: 28px; color: #bbb; }
+.music-title { margin-top: 26px; font-size: 54px; color: #fff; word-wrap: break-word; }
+.music-album { margin-top: 12px; font-size: 34px; word-wrap: break-word; }
 #menu { width: 1100px; margin: 50px auto 0; text-align: left; font-size: 32px; }
 #menu .row { padding: 18px 30px; margin: 8px 0; border-radius: 10px; background: #1b1b1b; }
 #menu .row.sel { background: #2f5fd0; }
@@ -490,10 +493,40 @@ function stopMusic() {
     var previous = music;
     music = null;
     clearTimeout(previous.timer);
+    clearInterval(previous.metadataTimer);
     if (previous.request) previous.request.abort();
+    if (previous.metadataRequest) previous.metadataRequest.abort();
     resetMusicQueue(previous);
     if (previous.context.close) previous.context.close();
     if (previous.label.parentNode) previous.label.parentNode.removeChild(previous.label);
+}
+
+function pollMusicMetadata(state) {
+    if (music !== state || state.metadataRequest) return;
+    var xhr = new XMLHttpRequest();
+    state.metadataRequest = xhr;
+    xhr.open("GET", "http://127.0.0.1:" + EVENT_PORT + "/music-meta/" + state.token, true);
+    xhr.timeout = 1500;
+    xhr.onload = function () {
+        state.metadataRequest = null;
+        if (music !== state || xhr.status !== 200) return;
+        var metadata;
+        try {
+            metadata = JSON.parse(xhr.responseText);
+        } catch (e) {
+            return;
+        }
+        var title = metadata.title || "";
+        var album = metadata.album || "";
+        if (state.title.textContent === title && state.album.textContent === album) return;
+        state.title.textContent = title;
+        state.album.textContent = album;
+        state.title.style.display = title ? "block" : "none";
+        state.album.style.display = album ? "block" : "none";
+        report("AirPlay Music metadata displayed (title=" + !!title + ", album=" + !!album + ")");
+    };
+    xhr.onerror = xhr.ontimeout = function () { state.metadataRequest = null; };
+    xhr.send();
 }
 
 function resetMusicQueue(state) {
@@ -581,7 +614,15 @@ function startMusic(token) {
     if (status) status.parentNode.removeChild(status);
     var label = document.createElement("div");
     label.id = "status";
+    label.className = "music";
     label.textContent = "AirPlay Music";
+    var title = document.createElement("div");
+    var album = document.createElement("div");
+    title.className = "music-title";
+    album.className = "music-album";
+    title.style.display = album.style.display = "none";
+    label.appendChild(title);
+    label.appendChild(album);
     document.body.style.background = "#000";
     document.body.appendChild(label);
     var Audio = window.AudioContext || window.webkitAudioContext;
@@ -598,9 +639,13 @@ function startMusic(token) {
         report("ALAC Web Audio initialization failed");
         return;
     }
-    music = {token:token, context:context, label:label, pending:[], nextTime:0};
+    var state = {token:token, context:context, label:label, title:title,
+                 album:album, pending:[], nextTime:0};
+    music = state;
     if (music.context.resume) music.context.resume();
-    pollMusic(music);
+    pollMusic(state);
+    pollMusicMetadata(state);
+    state.metadataTimer = setInterval(function () { pollMusicMetadata(state); }, 750);
 }
 
 function startPlayer() {
