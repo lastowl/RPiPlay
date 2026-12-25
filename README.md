@@ -83,7 +83,7 @@ This is about the protocol only. What the TV itself can and cannot do is in
 | HLS streams, H.264 | ✅ | ✅ | On-demand, in `.ts` form, with adaptive quality, captions and seeking |
 | HLS streams, HEVC up to 4K | 🧪 | ✅ | From the sending device, or from a server named in the `hls-origin` file |
 | HLS live streams | 🧪 | 🧪 | A short H.264 live test played. Rewinding live TV is not covered |
-| HLS streams in fragmented MP4 | 📺 | 📺 | See [TV limits](#tv-limits) |
+| HLS streams in fragmented MP4 | 🧪 | ✅ | H.264. LG's player cannot read these, so they are repackaged on the TV without re-encoding. HEVC is not added yet |
 | HEVC video links, up to 4K | 🧪 | ✅ | Played from an iPhone and a Mac |
 | Video held on the sending device | – | ✅ | Tried with Safari on a Mac |
 | Queues and next item | – | ✅ | |
@@ -98,12 +98,15 @@ This is about the protocol only. What the TV itself can and cannot do is in
 These come from the TV, not from AirPlay. They were measured on the LG 49UF850V
 (2015, webOS 2.2.3), and another model may do better or worse.
 
+**If 60 fps is too much, a lower frame rate often works at the same size.** For
+example, VP9 plays in 4K at 24 and 30 fps, but too slowly at 60.
+
 | | On this TV | Limited by |
 |---|---|---|
-| Mirroring in HEVC | Works. Auto uses 1440p at 60 fps. The widest sizes need the experimental Adaptive setting, or the picture breaks up | Video decoder |
-| HEVC video | Up to 4K at 60 fps | – |
-| VP9 video | Up to 4K at 30 fps. 1440p at 60 fps is experimental, and 4K at 60 fps plays too slowly | Processor and video driver |
-| HLS video in fragmented MP4 | LG's player stalls on it. Apps that support this receiver's extension get it repackaged on the TV | LG's video player |
+| Mirroring in H.264 | 1080p at 60 fps. Above that, 30 fps: 3456×1590 played at 30 and failed at 60 | Video decoder |
+| Mirroring in HEVC | 1440p at 60 fps by default. Wider pictures at 60 fps need the experimental Adaptive setting, or they break up | Video decoder |
+| HEVC video | 4K at 24 and 60 fps both played | – |
+| VP9 video | 4K at 24 and 30 fps. At 60 fps, 1080p works, 1440p is experimental and 4K plays too slowly | Processor and video driver |
 | 24-bit music | Received and decoded at 24 bits, but the sound hardware was measured running at 16 | Sound output |
 | Switching on over AirPlay | Works from screen-off, not from a full power-off | Nothing runs when the TV is off |
 | After installing an app | Black screen until the TV is restarted once | webOS 2 |
@@ -120,7 +123,7 @@ own, but VP9 streams need an app that supports this receiver's extension.
 | Starts with the TV | Yes | No. Open the app after each power-on |
 | Name shown on the phone | The TV's own name | "LG TV", because apps cannot read the TV's name |
 | Turn the screen off from the menu | Yes | No |
-| Apple Home companion | Yes | No |
+| Apple Home companion | Yes | Not yet. LG's phone app connection should make it possible |
 
 Without root, use 1.4.0. From 1.5 the package needs root.
 

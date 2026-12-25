@@ -1,17 +1,57 @@
 # What RPiPlay changes on your TV
 
-This page lists everything the webOS port writes, patches, starts or
-changes on an LG TV, and how to undo each item. Read it before you
-install. Each item names the script that makes the change, so you can
-check it against the source.
+RPiPlay can be installed with or without root, and the two are very different.
+Read the part that applies to you before you install.
 
-**Status: not yet ready for general testing.** This has been run on one TV
-(LG 49UF850V, webOS 2.2.3). The install needs root and patches the dev-mode
-boot chain. See [TODO.md](TODO.md#beta-readiness-gate-before-any-other-persons-tv-runs-this)
-for the remaining gate items, including a no-root install mode.
+| | Without root | Rooted, with `install-ipk.sh` |
+|---|---|---|
+| The app and its service | Yes | Yes |
+| Its own settings and pairing files | Yes | Yes |
+| Changes to the TV's boot scripts | No | Yes |
+| SSH server | No | Yes, as root on port 22 |
+| Developer Mode kept on | No | Yes |
+| Auto power-off and keep-awake changes | No | Yes |
+| Starts by itself | No, open the app | Yes, at every boot |
+| To remove it | Uninstall the app | Follow [section 6](#6-full-uninstall-in-one-go) |
 
-All commands below run **on the TV, as root, in the real root filesystem**
-(not inside the dev-mode jail). From the root ssh session:
+Neither one writes to LG's firmware, NVRAM or service menu.
+
+## Without root
+
+This covers installing the `.ipk` with `ares-install`, another Developer Mode
+installer, or the Homebrew Channel.
+
+**What is added:**
+
+- The app, in `/media/developer/apps/usr/palm/applications/com.rpiplay.airplay`
+- Its service, in `/media/developer/apps/usr/palm/services/com.rpiplay.airplay.service`
+- Pairing keys, paired devices and settings, in `/media/internal/.rpiplay/`
+
+**What runs:** opening the app starts the receiver inside LG's own app sandbox.
+It accepts connections from your network on the ports listed in
+[section 3.2](#32-rpiplay-and-its-supervisor-rpiplay-startsh). It can open its own
+player and change the volume. It stops when the TV is switched off or the app is
+removed.
+
+**Who can connect:** by default a new phone or Mac must type the code shown on the
+TV. If you choose open access, anyone on your network can use it.
+
+**To remove it:** uninstall the app. Its small `/media/internal/.rpiplay/` folder
+can stay behind. It holds only the pairing keys and settings above.
+
+You can stop reading here. Everything below is about rooted TVs.
+
+## Rooted TVs
+
+The rest of this page lists everything the root installer writes, patches, starts
+or changes, and how to undo each item. Each one names the script that makes the
+change, so you can check it against the source.
+
+The root installer patches the Developer Mode boot chain, so don't use it on a TV
+you can't afford to factory-reset.
+
+The commands below run **on the TV, as root, in the real root filesystem** (not
+inside the Developer Mode sandbox). From the root ssh session:
 
 ```sh
 /proc/1/root/bin/busybox chroot /proc/1/root /bin/sh
@@ -26,7 +66,7 @@ SD=/media/cryptofs/apps/usr/palm/services/com.palmdts.devmode.service/start-devm
 PR=/var/luna/preferences
 ```
 
-## Before you start: what this does not cover
+### What this does not cover
 
 - **Rooting.** RPiPlay assumes root ssh is already in place. The root
   method (for example [lg-webos2-root](https://github.com/lastowl/lg-webos2-root))
@@ -58,7 +98,7 @@ dev-mode app. Then `chmod 755` on the binary, the script and the app dir.
 
 The service is part of the package and goes with it. On a rooted TV it only
 answers the app's "start" with "already running". Without root it is the
-only thing that runs: see 3.6.
+only thing that runs: see [Without root](#without-root).
 
 **Undo:**
 
@@ -336,18 +376,11 @@ Channel runs at each boot. Tools such as Glasshouse put theirs there.
 **Undo:** `rm -f /var/lib/webosbrew/init.d/60-rpiplay`; remove other scripts
 you don't want from that folder, or remove the hook (2.1).
 
-### 3.6 Without root: the app's service
+### 3.6 The app's service
 
-Installed without root (see INSTALL.md, "Without root"), nothing in sections
-1.2 to 3.5 exists. Opening the app asks its service
-(`com.rpiplay.airplay.service`) to start RPiPlay, which then runs as the
-dev-mode user with the ports in 3.2. The service makes RPiPlay's system calls
-for it: `applicationManager/launch` of the player (closing it is a launch
-with `"close": true`, as `closeByAppId` is not open to apps), and the
-`com.webos.audio` volume calls. It runs until the TV is switched off or the
-app is removed.
-
-**Undo:** remove the app (1.1).
+The service that runs the receiver without root is installed here too. On a rooted
+TV it only answers the app and never starts a second receiver. See
+[Without root](#without-root).
 
 ## 4. On your computer, not the TV
 
