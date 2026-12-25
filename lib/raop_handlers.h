@@ -637,6 +637,15 @@ raop_handler_setup(raop_conn_t *conn,
                 } case 96: {
                     // Audio
 
+                    uint64_t codec = 0, format = 0, samples = 0;
+                    plist_get_uint_val(plist_dict_get_item(req_stream_node, "ct"), &codec);
+                    plist_get_uint_val(plist_dict_get_item(req_stream_node, "audioFormat"), &format);
+                    plist_get_uint_val(plist_dict_get_item(req_stream_node, "spf"), &samples);
+                    logger_log(conn->raop->logger, LOGGER_INFO,
+                               "RAOP audio SETUP: ct=%llu audioFormat=%llu spf=%llu",
+                               (unsigned long long)codec, (unsigned long long)format,
+                               (unsigned long long)samples);
+
                     unsigned short cport = 0, dport = 0;
 
                     if (conn->raop_rtp) {
