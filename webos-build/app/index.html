@@ -1495,6 +1495,22 @@ function mirrorSource(source, p) {
     source.type = "video/mp4; mediaOption=" + escape(JSON.stringify(option));
 }
 
+function releasePlayer() {
+    var player = document.getElementById("player");
+    if (!player) return;
+    if (player.pause) player.pause();
+    if (player.removeTracks) player.removeTracks();
+    if (player.cancelPreroll) player.cancelPreroll();
+    /* A paused Miracast element can keep the native media session open.
+     * Photos and the music page have no media to release. */
+    if (player.load) {
+        player.removeAttribute("src");
+        while (player.firstChild) player.removeChild(player.firstChild);
+        player.load();
+    }
+    player.parentNode.removeChild(player);
+}
+
 function startPlayer() {
     var lp = launchParams();
     var previousQuality = document.getElementById("perchQuality");
@@ -1520,8 +1536,7 @@ function startPlayer() {
     /* Without root RPiPlay cannot close this app (closeByAppId is private),
      * so at the end of a session it relaunches it with "close". */
     if (launchParams().close) {
-        var old = document.getElementById("player");
-        if (old && old.pause) old.pause();
+        releasePlayer();
         window.close();
         return;
     }
@@ -1536,13 +1551,7 @@ function startPlayer() {
     }
     /* a code on screen stays until RPiPlay sends {"pin":""} */
     var p = readParams();
-    var old = document.getElementById("player");
-    if (old) {
-        if (old.pause) old.pause();
-        if (old.removeTracks) old.removeTracks();
-        if (old.cancelPreroll) old.cancelPreroll();
-        old.parentNode.removeChild(old);
-    }
+    releasePlayer();
 
     if (validMusicToken(lp.musicToken)) {
         showMusic(lp.musicToken);
