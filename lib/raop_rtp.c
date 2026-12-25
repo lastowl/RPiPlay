@@ -30,6 +30,7 @@
 #include "stream.h"
 
 #define NO_FLUSH (-42)
+#define MAX_COVERART_BYTES (2 * 1024 * 1024)
 
 #define RAOP_RTP_SAMPLE_RATE (44100.0 / 1000000.0)
 #define RAOP_RTP_SYNC_DATA_COUNT 8
@@ -75,8 +76,11 @@ struct raop_rtp_s {
     int volume_changed;
     unsigned char *metadata;
     int metadata_len;
+    uint64_t metadata_timestamp;
     unsigned char *coverart;
     int coverart_len;
+    uint64_t coverart_timestamp;
+    int coverart_pending;
     char *dacp_id;
     char *active_remote_header;
     unsigned int progress_start;
@@ -263,8 +267,11 @@ raop_rtp_process_events(raop_rtp_t *raop_rtp, void *cb_data)
     int volume_changed;
     unsigned char *metadata;
     int metadata_len;
+    uint64_t metadata_timestamp;
     unsigned char *coverart;
     int coverart_len;
+    uint64_t coverart_timestamp;
+    int coverart_pending;
     char *dacp_id;
     char *active_remote_header;
     unsigned int progress_start;
@@ -292,14 +299,18 @@ raop_rtp_process_events(raop_rtp_t *raop_rtp, void *cb_data)
     /* Read the metadata */
     metadata = raop_rtp->metadata;
     metadata_len = raop_rtp->metadata_len;
+    metadata_timestamp = raop_rtp->metadata_timestamp;
     raop_rtp->metadata = NULL;
     raop_rtp->metadata_len = 0;
 
     /* Read the coverart */
     coverart = raop_rtp->coverart;
     coverart_len = raop_rtp->coverart_len;
+    coverart_timestamp = raop_rtp->coverart_timestamp;
+    coverart_pending = raop_rtp->coverart_pending;
     raop_rtp->coverart = NULL;
     raop_rtp->coverart_len = 0;
+    raop_rtp->coverart_pending = 0;
 
     /* Read DACP remote control data */
     dacp_id = raop_rtp->dacp_id;
@@ -336,7 +347,8 @@ raop_rtp_process_events(raop_rtp_t *raop_rtp, void *cb_data)
 
     if (metadata != NULL) {
         if (raop_rtp->alac_stream && raop_rtp->callbacks.alac_metadata) {
-            raop_rtp->callbacks.alac_metadata(raop_rtp->alac_stream, metadata, metadata_len);
+            raop_rtp->callbacks.alac_metadata(raop_rtp->alac_stream, metadata, metadata_len,
+                                             metadata_timestamp);
         } else if (raop_rtp->callbacks.audio_set_metadata) {
             raop_rtp->callbacks.audio_set_metadata(raop_rtp->callbacks.cls, metadata, metadata_len);
         }
@@ -344,8 +356,11 @@ raop_rtp_process_events(raop_rtp_t *raop_rtp, void *cb_data)
         metadata = NULL;
     }
 
-    if (coverart != NULL) {
-        if (raop_rtp->callbacks.audio_set_coverart) {
+    if (coverart_pending) {
+        if (raop_rtp->alac_stream && raop_rtp->callbacks.alac_artwork) {
+            raop_rtp->callbacks.alac_artwork(raop_rtp->alac_stream, coverart, coverart_len,
+                                            coverart_timestamp);
+        } else if (coverart && raop_rtp->callbacks.audio_set_coverart) {
             raop_rtp->callbacks.audio_set_coverart(raop_rtp->callbacks.cls, coverart, coverart_len);
         }
         free(coverart);
@@ -603,7 +618,7 @@ raop_rtp_set_volume(raop_rtp_t *raop_rtp, float volume)
 }
 
 void
-raop_rtp_set_metadata(raop_rtp_t *raop_rtp, const char *data, int datalen)
+raop_rtp_set_metadata(raop_rtp_t *raop_rtp, const char *data, int datalen, uint64_t timestamp)
 {
     unsigned char *metadata;
 
@@ -621,27 +636,32 @@ raop_rtp_set_metadata(raop_rtp_t *raop_rtp, const char *data, int datalen)
     free(raop_rtp->metadata);
     raop_rtp->metadata = metadata;
     raop_rtp->metadata_len = datalen;
+    raop_rtp->metadata_timestamp = timestamp;
     MUTEX_UNLOCK(raop_rtp->run_mutex);
 }
 
 void
-raop_rtp_set_coverart(raop_rtp_t *raop_rtp, const char *data, int datalen)
+raop_rtp_set_coverart(raop_rtp_t *raop_rtp, const char *data, int datalen, uint64_t timestamp)
 {
-    unsigned char *coverart;
+    unsigned char *coverart = NULL;
 
     assert(raop_rtp);
 
-    if (datalen <= 0) {
-        return;
+    if (datalen < 0 || datalen > MAX_COVERART_BYTES) return;
+    if (datalen) {
+        if (!data) return;
+        coverart = malloc(datalen);
+        if (!coverart) return;
+        memcpy(coverart, data, datalen);
     }
-    coverart = malloc(datalen);
-    assert(coverart);
-    memcpy(coverart, data, datalen);
 
     /* Set coverart in thread instead */
     MUTEX_LOCK(raop_rtp->run_mutex);
+    free(raop_rtp->coverart);
     raop_rtp->coverart = coverart;
     raop_rtp->coverart_len = datalen;
+    raop_rtp->coverart_timestamp = timestamp;
+    raop_rtp->coverart_pending = 1;
     MUTEX_UNLOCK(raop_rtp->run_mutex);
 }
 

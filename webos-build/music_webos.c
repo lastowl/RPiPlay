@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define PCM_CAPACITY 11025
 #define MAX_ALAC_PACKET 32768
@@ -17,8 +18,10 @@
 
 typedef struct {
     char title[WEBOS_MUSIC_TEXT_SIZE + 1];
+    char artist[WEBOS_MUSIC_TEXT_SIZE + 1];
     char album[WEBOS_MUSIC_TEXT_SIZE + 1];
     int has_title;
+    int has_artist;
     int has_album;
 } music_metadata_t;
 
@@ -32,6 +35,13 @@ typedef struct {
     unsigned count;
     uint32_t generation;
     music_metadata_t metadata;
+    uint64_t metadata_timestamp;
+    unsigned char *artwork;
+    size_t artwork_size;
+    const char *artwork_type;
+    uint64_t artwork_timestamp;
+    uint32_t artwork_revision;
+    long long artwork_received_ms;
     int reported_pcm;
     int reported_error;
 } music_stream_t;
@@ -154,6 +164,9 @@ static int parse_dmap(music_metadata_t *result, const unsigned char *data,
         if (!memcmp(data, "minm", 4)) {
             copy_dmap_text(result->title, value, length);
             result->has_title = 1;
+        } else if (!memcmp(data, "asar", 4)) {
+            copy_dmap_text(result->artist, value, length);
+            result->has_artist = 1;
         } else if (!memcmp(data, "asal", 4)) {
             copy_dmap_text(result->album, value, length);
             result->has_album = 1;
@@ -167,19 +180,78 @@ static int parse_dmap(music_metadata_t *result, const unsigned char *data,
     return remaining == 0;
 }
 
-void webos_alac_metadata(void *handle, const unsigned char *data, unsigned int size) {
+static long long music_now_ms(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return 1000LL * now.tv_sec + now.tv_nsec / 1000000;
+}
+
+static int artwork_visible(const music_stream_t *stream) {
+    return stream->artwork && (!stream->metadata_timestamp || !stream->artwork_timestamp ||
+           stream->metadata_timestamp == stream->artwork_timestamp);
+}
+
+static void clear_artwork(music_stream_t *stream) {
+    free(stream->artwork);
+    stream->artwork = NULL;
+    stream->artwork_size = 0;
+    stream->artwork_timestamp = 0;
+}
+
+void webos_alac_metadata(void *handle, const unsigned char *data, unsigned int size, uint64_t timestamp) {
     music_stream_t *stream = handle;
     music_metadata_t next = {0};
     if (!data || size > MAX_DMAP_SIZE || !parse_dmap(&next, data, size, 0) ||
-        (!next.has_title && !next.has_album)) return;
+        (!next.has_title && !next.has_artist && !next.has_album)) return;
 
     pthread_mutex_lock(&lock);
-    if (next.has_title) {
-        if (!next.has_album && strcmp(stream->metadata.title, next.title))
-            stream->metadata.album[0] = '\0';
-        strcpy(stream->metadata.title, next.title);
+    int new_title = next.has_title && strcmp(stream->metadata.title, next.title);
+    int new_album = next.has_album ? strcmp(stream->metadata.album, next.album) : new_title;
+    if (new_album && stream->artwork) {
+        if (timestamp && stream->artwork_timestamp) {
+            if (timestamp != stream->artwork_timestamp) clear_artwork(stream);
+        } else if (music_now_ms() - stream->artwork_received_ms > 750) {
+            /* Older senders can deliver the artwork just before untimed metadata. */
+            clear_artwork(stream);
+        }
+    } else if (timestamp && artwork_visible(stream)) {
+        /* Keep album artwork when the sender reuses it for the next track. */
+        stream->artwork_timestamp = timestamp;
     }
+    if (new_title && !next.has_artist) stream->metadata.artist[0] = '\0';
+    if (new_title && !next.has_album) stream->metadata.album[0] = '\0';
+    if (next.has_title) strcpy(stream->metadata.title, next.title);
+    if (next.has_artist) strcpy(stream->metadata.artist, next.artist);
     if (next.has_album) strcpy(stream->metadata.album, next.album);
+    if (timestamp || new_title || new_album) stream->metadata_timestamp = timestamp;
+    pthread_mutex_unlock(&lock);
+}
+
+void webos_alac_artwork(void *handle, const unsigned char *data, unsigned int size, uint64_t timestamp) {
+    music_stream_t *stream = handle;
+    const char *type = NULL;
+    unsigned char *copy = NULL;
+    if (size) {
+        if (size > 2 * 1024 * 1024 || !data) return;
+        if (size >= 8 && !memcmp(data, "\x89PNG\r\n\x1a\n", 8)) {
+            type = "image/png";
+        } else if (size >= 3 && data[0] == 0xff && data[1] == 0xd8 && data[2] == 0xff) {
+            type = "image/jpeg";
+        } else {
+            return;
+        }
+        copy = malloc(size);
+        if (!copy) return;
+        memcpy(copy, data, size);
+    }
+    pthread_mutex_lock(&lock);
+    clear_artwork(stream);
+    stream->artwork = copy;
+    stream->artwork_size = size;
+    stream->artwork_type = type;
+    stream->artwork_timestamp = timestamp;
+    stream->artwork_received_ms = music_now_ms();
+    if (++stream->artwork_revision == 0) stream->artwork_revision++;
     pthread_mutex_unlock(&lock);
 }
 
@@ -211,11 +283,30 @@ int webos_music_read_metadata(const char *token, char *response) {
     char *out = response;
     memcpy(out, "{\"title\":", 9);
     out = write_json_string(out + 9, stream->metadata.title);
+    memcpy(out, ",\"artist\":", 10);
+    out = write_json_string(out + 10, stream->metadata.artist);
     memcpy(out, ",\"album\":", 9);
     out = write_json_string(out + 9, stream->metadata.album);
-    *out++ = '}';
+    out += snprintf(out, 32, ",\"artwork\":%u}",
+                    artwork_visible(stream) ? (unsigned)stream->artwork_revision : 0U);
     pthread_mutex_unlock(&lock);
     return (int)(out - response);
+}
+
+unsigned char *webos_music_copy_artwork(const char *token, size_t *size, const char **type) {
+    unsigned char *copy = NULL;
+    pthread_mutex_lock(&lock);
+    music_stream_t *stream = active_stream;
+    if (stream && !strcmp(token, stream->token) && artwork_visible(stream)) {
+        copy = malloc(stream->artwork_size);
+        if (copy) {
+            *size = stream->artwork_size;
+            *type = stream->artwork_type;
+            memcpy(copy, stream->artwork, *size);
+        }
+    }
+    pthread_mutex_unlock(&lock);
+    return copy;
 }
 
 void webos_alac_flush(void *handle) {
@@ -233,6 +324,7 @@ void webos_alac_stop(void *handle) {
     pthread_mutex_lock(&lock);
     if (active_stream == stream) active_stream = NULL;
     pthread_mutex_unlock(&lock);
+    clear_artwork(stream);
     av_packet_free(&stream->packet);
     av_frame_free(&stream->frame);
     avcodec_free_context(&stream->decoder);

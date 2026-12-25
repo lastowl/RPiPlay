@@ -33,6 +33,7 @@
 #include <linux/input.h>
 #include <sys/stat.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 
@@ -797,7 +798,8 @@ static void send_http(int c, const char *status, const char *type, const void *b
     char head[256];
     int n = snprintf(head, sizeof(head),
                      "HTTP/1.0 %s\r\nContent-Type: %s\r\nContent-Length: %d\r\n"
-                     "Access-Control-Allow-Origin: *\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+                     "Access-Control-Allow-Origin: *\r\nCache-Control: no-store\r\n"
+                     "X-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
                      status, type, len);
     send(c, head, n, 0);
     const char *bytes = body;
@@ -862,6 +864,18 @@ static void *app_event_thread(void *arg) {
                 webos_music_read_metadata(msg + 11, metadata) : -1;
             send_http(c, size < 0 ? "410 Gone" : "200 OK",
                       "application/json; charset=utf-8", metadata, size < 0 ? 0 : size);
+            close(c);
+            continue;
+        }
+        if (!strncmp(msg, "music-art/", 10)) {
+            size_t size = 0;
+            const char *type = "application/octet-stream";
+            unsigned char *artwork = peer.sin_addr.s_addr == htonl(INADDR_LOOPBACK) ?
+                webos_music_copy_artwork(msg + 10, &size, &type) : NULL;
+            struct timeval timeout = { .tv_sec = 0, .tv_usec = 200000 };
+            setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+            send_http(c, artwork ? "200 OK" : "404 Not Found", type, artwork, (int)size);
+            free(artwork);
             close(c);
             continue;
         }

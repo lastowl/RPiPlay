@@ -22,9 +22,46 @@ html, body {
 }
 #status { top: 22%; }
 #status small { display: block; font-size: 28px; color: #bbb; margin-top: 18px; }
-#status.music { top: 30%; padding: 0 80px; font-size: 28px; color: #bbb; }
-.music-title { margin-top: 26px; font-size: 54px; color: #fff; word-wrap: break-word; }
-.music-album { margin-top: 12px; font-size: 34px; word-wrap: break-word; }
+#status.music {
+    top: 0; bottom: 0;
+    overflow: hidden;
+    background: #14161b;
+    text-align: left;
+}
+.music-backdrop, .music-shade {
+    position: absolute; top: 0; bottom: 0; left: 0; right: 0;
+}
+.music-backdrop {
+    background-size: cover;
+    background-position: center;
+    -webkit-transform: scale(1.12);
+    transform: scale(1.12);
+    -webkit-filter: blur(36px);
+    filter: blur(36px);
+}
+.music-shade { background: rgba(8, 10, 16, 0.56); }
+.music-cover {
+    position: absolute;
+    width: 88vmin; height: 88vmin;
+    top: 50%; left: 50%;
+    margin: -44vmin 0 0 -44vmin;
+    background-size: contain;
+    background-repeat: no-repeat;
+    background-position: center;
+}
+.music-caption {
+    position: absolute; bottom: 5vh; left: 5vw;
+    max-width: 84vw;
+    box-sizing: border-box;
+    padding: 1.9vh 2.8vw 2.2vh;
+    border-radius: 2.7vh;
+    background: rgba(11, 13, 20, 0.88);
+    box-shadow: 0 8px 30px rgba(0, 0, 0, 0.36);
+}
+.music-caption div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.music-title, .music-idle { font-size: 4.8vh; color: #fff; }
+.music-artist { margin-top: 0.6vh; font-size: 3.5vh; color: #f0f0f0; }
+.music-album { margin-top: 0.4vh; font-size: 3vh; color: #c9c9ce; }
 #menu { width: 1100px; margin: 50px auto 0; text-align: left; font-size: 32px; }
 #menu .row { padding: 18px 30px; margin: 8px 0; border-radius: 10px; background: #1b1b1b; }
 #menu .row.sel { background: #2f5fd0; }
@@ -496,9 +533,52 @@ function stopMusic() {
     clearInterval(previous.metadataTimer);
     if (previous.request) previous.request.abort();
     if (previous.metadataRequest) previous.metadataRequest.abort();
+    if (previous.artworkRequest) previous.artworkRequest.abort();
+    setMusicArtwork(previous, null);
     resetMusicQueue(previous);
     if (previous.context.close) previous.context.close();
     if (previous.label.parentNode) previous.label.parentNode.removeChild(previous.label);
+}
+
+function setMusicArtwork(state, url) {
+    var previous = state.artworkURL;
+    state.artworkURL = url;
+    var background = url ? 'url("' + url + '")' : "none";
+    state.backdrop.style.backgroundImage = background;
+    state.cover.style.backgroundImage = background;
+    if (previous) window.URL.revokeObjectURL(previous);
+}
+
+function updateMusicArtwork(state, revision) {
+    if (state.artworkRevision === revision) return;
+    state.artworkRevision = revision;
+    if (state.artworkRequest) state.artworkRequest.abort();
+    state.artworkRequest = null;
+    setMusicArtwork(state, null);
+    if (!revision || !window.URL || !window.URL.createObjectURL) return;
+
+    var xhr = new XMLHttpRequest();
+    state.artworkRequest = xhr;
+    xhr.open("GET", "http://127.0.0.1:" + EVENT_PORT + "/music-art/" + state.token + "?" + revision, true);
+    xhr.responseType = "blob";
+    xhr.timeout = 2000;
+    xhr.onload = function () {
+        if (music !== state || state.artworkRequest !== xhr) return;
+        state.artworkRequest = null;
+        if (xhr.status !== 200 || !xhr.response || !xhr.response.size) {
+            state.artworkRevision = null;
+            return;
+        }
+        setMusicArtwork(state, window.URL.createObjectURL(xhr.response));
+        report("AirPlay Music artwork displayed");
+    };
+    xhr.onerror = xhr.ontimeout = function () {
+        if (state.artworkRequest === xhr) {
+            state.artworkRequest = null;
+            state.artworkRevision = null;
+        }
+    };
+    xhr.send();
 }
 
 function pollMusicMetadata(state) {
@@ -517,13 +597,20 @@ function pollMusicMetadata(state) {
             return;
         }
         var title = metadata.title || "";
+        var artist = metadata.artist || "";
         var album = metadata.album || "";
-        if (state.title.textContent === title && state.album.textContent === album) return;
+        updateMusicArtwork(state, metadata.artwork || 0);
+        if (state.title.textContent === title && state.artist.textContent === artist &&
+            state.album.textContent === album) return;
         state.title.textContent = title;
+        state.artist.textContent = artist;
         state.album.textContent = album;
         state.title.style.display = title ? "block" : "none";
+        state.artist.style.display = artist ? "block" : "none";
         state.album.style.display = album ? "block" : "none";
-        report("AirPlay Music metadata displayed (title=" + !!title + ", album=" + !!album + ")");
+        state.idle.style.display = title || artist || album ? "none" : "block";
+        report("AirPlay Music metadata displayed (title=" + !!title + ", artist=" + !!artist +
+               ", album=" + !!album + ")");
     };
     xhr.onerror = xhr.ontimeout = function () { state.metadataRequest = null; };
     xhr.send();
@@ -615,14 +702,22 @@ function startMusic(token) {
     var label = document.createElement("div");
     label.id = "status";
     label.className = "music";
-    label.textContent = "AirPlay Music";
-    var title = document.createElement("div");
-    var album = document.createElement("div");
-    title.className = "music-title";
-    album.className = "music-album";
-    title.style.display = album.style.display = "none";
-    label.appendChild(title);
-    label.appendChild(album);
+    function layer(parent, name) {
+        var element = document.createElement("div");
+        element.className = "music-" + name;
+        parent.appendChild(element);
+        return element;
+    }
+    var backdrop = layer(label, "backdrop");
+    layer(label, "shade");
+    var cover = layer(label, "cover");
+    var caption = layer(label, "caption");
+    var idle = layer(caption, "idle");
+    var title = layer(caption, "title");
+    var artist = layer(caption, "artist");
+    var album = layer(caption, "album");
+    idle.textContent = "AirPlay Music";
+    title.style.display = artist.style.display = album.style.display = "none";
     document.body.style.background = "#000";
     document.body.appendChild(label);
     var Audio = window.AudioContext || window.webkitAudioContext;
@@ -639,8 +734,9 @@ function startMusic(token) {
         report("ALAC Web Audio initialization failed");
         return;
     }
-    var state = {token:token, context:context, label:label, title:title,
-                 album:album, pending:[], nextTime:0};
+    var state = {token:token, context:context, label:label,
+                 idle:idle, title:title, artist:artist, album:album,
+                 backdrop:backdrop, cover:cover, pending:[], nextTime:0};
     music = state;
     if (music.context.resume) music.context.resume();
     pollMusic(state);

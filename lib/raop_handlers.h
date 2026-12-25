@@ -732,6 +732,17 @@ raop_handler_get_parameter(raop_conn_t *conn,
     }
 }
 
+/* Zero means absent. Offset by one so RTP timestamp zero is still valid. */
+static uint64_t media_parameter_timestamp(http_request_t *request) {
+    const char *header = http_request_get_header(request, "RTP-Info");
+    const char *field = header ? strstr(header, "rtptime=") : NULL;
+    if (!field || !isdigit((unsigned char)field[8])) return 0;
+    char *end;
+    unsigned long long number = strtoull(field + 8, &end, 10);
+    if (number > UINT32_MAX || (*end && !strchr("; \t", *end))) return 0;
+    return number + 1;
+}
+
 static void
 raop_handler_set_parameter(raop_conn_t *conn,
                            http_request_t *request, http_response_t *response,
@@ -774,14 +785,14 @@ raop_handler_set_parameter(raop_conn_t *conn,
     } else if (!strcmp(content_type, "image/jpeg") || !strcmp(content_type, "image/png")) {
         logger_log(conn->raop->logger, LOGGER_INFO, "Got image data of %d bytes", datalen);
         if (conn->raop_rtp) {
-            raop_rtp_set_coverart(conn->raop_rtp, data, datalen);
+            raop_rtp_set_coverart(conn->raop_rtp, data, datalen, media_parameter_timestamp(request));
         } else {
             logger_log(conn->raop->logger, LOGGER_WARNING, "RAOP not initialized at SET_PARAMETER coverart");
         }
     } else if (!strcmp(content_type, "application/x-dmap-tagged")) {
         logger_log(conn->raop->logger, LOGGER_INFO, "Got metadata of %d bytes", datalen);
         if (conn->raop_rtp) {
-            raop_rtp_set_metadata(conn->raop_rtp, data, datalen);
+            raop_rtp_set_metadata(conn->raop_rtp, data, datalen, media_parameter_timestamp(request));
         } else {
             logger_log(conn->raop->logger, LOGGER_WARNING, "RAOP not initialized at SET_PARAMETER metadata");
         }
