@@ -40,6 +40,8 @@ struct raop_callbacks_s {
     /* Optional but recommended callback functions */
     void  (*conn_init)(void *cls);
     void  (*conn_destroy)(void *cls);
+    /* When set, begin video on mirroring SETUP and end it after that stream. */
+    void  (*video_setup)(void *cls);
     void  (*audio_flush)(void *cls);
     void  (*video_flush)(void *cls);
     void  (*audio_set_volume)(void *cls, float volume);

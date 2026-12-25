@@ -41,10 +41,9 @@
 #define UDP_PORT 5000
 
 /* iOS sends an IDR only when mirroring starts (or the picture changes a
- * lot), so the TV decoder must be running before the stream begins. On a new
- * connection we launch the app and hold the connection (conn_init runs on
- * the RAOP HTTP thread, so iOS just waits) until the TV pipeline has bound
- * its port and had TV_SETTLE_MS to start up.
+ * lot), so the TV decoder must be running before the stream begins. On a
+ * mirroring SETUP we launch the app and hold the RTSP response until the
+ * TV pipeline has bound its port and had TV_SETTLE_MS to start up.
  *
  * As a fallback for streams that start anyway, the codec config and every
  * frame since the last IDR are kept and replayed ("primed") when the TV
@@ -53,6 +52,8 @@
  * replays queue up seconds of stale video. */
 #define GOP_MAX_BUFFERS 600
 #define GOP_MAX_BYTES (8 * 1024 * 1024)
+#define VIDEO_QUEUE_MAX_BYTES (12 * 1024 * 1024)
+#define AUDIO_QUEUE_MAX_BYTES (64 * 1024)
 #define TV_SETTLE_MS 1000
 #define REPLAY_SETTLE_MS 300       /* the same for a restarted pipeline */
 #define TV_READY_POLL_MS 100
@@ -147,6 +148,8 @@ typedef struct video_renderer_webos_s {
     long long send_due_us;     /* pacing: when the bytes sent so far are due */
 
     int connections;
+    int pipeline_running;
+    int submitted_video;
     int app_launched;
     int tv_ready;              /* TV pipeline bound to UDP_PORT and settled */
     long long launch_ms;       /* when the app was last (re)launched */
@@ -385,6 +388,7 @@ static void launch_app(video_renderer_webos_t *r) {
     luna_send("luna://com.webos.applicationManager/launch", payload);
     r->app_launched = 1;
     r->tv_ready = 0;
+    r->submitted_video = 0;
     r->restart_pending = 0;
     r->primed_ms = 0;
     r->replays = 0;
@@ -581,11 +585,30 @@ static void dump_buffer(video_renderer_webos_t *r, GstBuffer *buffer) {
     }
 }
 
-static void push(video_renderer_webos_t *r, GstBuffer *buffer) {
+/* Older webOS GStreamer signals when appsrc is full but still accepts more
+ * buffers with block=false. Check the byte budget before each push. The
+ * renderer lock serializes producers, and GStreamer only removes buffers. */
+static int source_has_room(GstElement *source, gsize size, guint64 limit) {
+    guint64 queued = 0;
+    g_object_get(source, "current-level-bytes", &queued, NULL);
+    return queued <= limit && size <= limit - queued;
+}
+
+static int push(video_renderer_webos_t *r, GstBuffer *buffer) {
+    if (!source_has_room(r->appsrc, gst_buffer_get_size(buffer), VIDEO_QUEUE_MAX_BYTES)) {
+        if (!r->need_idr) printf("[webos-video] video queue full, waiting for the next keyframe\n");
+        r->need_idr = 1;
+        r->primed_ms = 0;
+        gst_buffer_unref(buffer);
+        return 0;
+    }
     dump_buffer(r, buffer);
     stamp(r, buffer);
-    gst_app_src_push_buffer(GST_APP_SRC(r->appsrc), buffer);
+    if (gst_app_src_push_buffer(GST_APP_SRC(r->appsrc), buffer) != GST_FLOW_OK)
+        return 0;
+    r->submitted_video = 1;
     r->video_pushed++;
+    return 1;
 }
 
 /* Call with the lock held. Shows whether data backs up on our side. */
@@ -637,9 +660,9 @@ static void prime(video_renderer_webos_t *r) {
         r->dump = fopen(path, "wb");
         r->dump_frames_left = 1 + r->gop_count + 180;
     }
-    if (r->sps_pps) push(r, gst_buffer_copy(r->sps_pps));
+    if (r->sps_pps && !push(r, gst_buffer_copy(r->sps_pps))) return;
     for (int i = 0; i < r->gop_count; i++)
-        push(r, gst_buffer_copy(r->gop[i]));
+        if (!push(r, gst_buffer_copy(r->gop[i]))) return;
 }
 
 /* appsink callback: sends one RTP packet to the TV pipeline, paced to
@@ -1011,12 +1034,33 @@ video_renderer_t *video_renderer_gstreamer_init(logger_t *logger, video_renderer
     return &renderer->base;
 }
 
-static void video_renderer_webos_start(video_renderer_t *renderer) {
-    video_renderer_webos_t *r = (video_renderer_webos_t *)renderer;
+/* The app's HTTP endpoint remains available in idle and ALAC mode. Only
+ * mirroring needs the GStreamer elements and their streaming threads. */
+static int start_mirror_pipeline(video_renderer_webos_t *r) {
+    r->send_due_us = 0;
     GstStateChangeReturn ret = gst_element_set_state(r->pipeline, GST_STATE_PLAYING);
+    if (ret == GST_STATE_CHANGE_FAILURE) {
+        gst_element_set_state(r->pipeline, GST_STATE_NULL);
+        return 0;
+    }
     gst_element_get_state(r->pipeline, NULL, NULL, GST_SECOND);
     r->clock = gst_element_get_clock(r->pipeline);
+    r->pipeline_running = 1;
     printf("[webos-video] PLAYING returned %d, clock %p\n", ret, (void*)r->clock);
+    fflush(stdout);
+    return 1;
+}
+
+static void stop_mirror_pipeline(video_renderer_webos_t *r) {
+    if (!r->pipeline_running) return;
+    r->pipeline_running = 0;
+    r->submitted_video = 0;
+    gst_element_set_state(r->pipeline, GST_STATE_NULL);
+    if (r->clock) {
+        gst_object_unref(r->clock);
+        r->clock = NULL;
+    }
+    printf("[webos-video] stopped mirror pipeline and released media queues\n");
     fflush(stdout);
 }
 
@@ -1027,7 +1071,11 @@ static void video_renderer_webos_render_buffer(video_renderer_t *renderer, raop_
 
     pthread_mutex_lock(&r->lock);
 
-    /* Covers a stream that starts without a conn_init (or after the app was closed) */
+    if (!r->pipeline_running) {
+        pthread_mutex_unlock(&r->lock);
+        return;
+    }
+    /* Covers a stream whose TV player was closed. */
     if (!r->app_launched)
         launch_app(r);
 
@@ -1125,18 +1173,32 @@ static void video_renderer_webos_render_buffer(video_renderer_t *renderer, raop_
 
 /* Audio only flows while video is being sent: mpegtsmux waits for both
  * inputs, so audio queued outside a session would pile up in appsrc. */
+static int mirror_audio_active(const video_renderer_webos_t *r) {
+    return r->pipeline_running && r->tv_ready && r->submitted_video && r->audio_appsrc;
+}
+
+int video_renderer_webos_audio_active(video_renderer_t *renderer) {
+    video_renderer_webos_t *r = (video_renderer_webos_t *)renderer;
+    pthread_mutex_lock(&r->lock);
+    int active = mirror_audio_active(r);
+    pthread_mutex_unlock(&r->lock);
+    return active;
+}
+
 void video_renderer_webos_push_audio(video_renderer_t *renderer, const unsigned char *adts, int len) {
     video_renderer_webos_t *r = (video_renderer_webos_t *)renderer;
     pthread_mutex_lock(&r->lock);
-    int streaming = r->tv_ready && r->audio_appsrc;
-    if (streaming) r->audio_pushed++;
-    pthread_mutex_unlock(&r->lock);
-    if (!streaming) return;
+    if (!mirror_audio_active(r) || !source_has_room(r->audio_appsrc, len, AUDIO_QUEUE_MAX_BYTES)) {
+        pthread_mutex_unlock(&r->lock);
+        return;
+    }
 
     GstBuffer *buffer = gst_buffer_new_and_alloc(len);
     gst_buffer_fill(buffer, 0, adts, len);
     stamp(r, buffer);
-    gst_app_src_push_buffer(GST_APP_SRC(r->audio_appsrc), buffer);
+    if (gst_app_src_push_buffer(GST_APP_SRC(r->audio_appsrc), buffer) == GST_FLOW_OK)
+        r->audio_pushed++;
+    pthread_mutex_unlock(&r->lock);
 }
 
 void video_renderer_webos_flush(video_renderer_t *renderer) {
@@ -1144,8 +1206,9 @@ void video_renderer_webos_flush(video_renderer_t *renderer) {
 
 void video_renderer_webos_destroy(video_renderer_t *renderer) {
     video_renderer_webos_t *r = (video_renderer_webos_t *)renderer;
-    gst_element_set_state(r->pipeline, GST_STATE_NULL);
-    if (r->clock) gst_object_unref(r->clock);
+    stop_mirror_pipeline(r);
+    gst_object_unref(r->appsrc);
+    if (r->audio_appsrc) gst_object_unref(r->audio_appsrc);
     gst_object_unref(r->rtp_sink);
     gst_object_unref(r->pipeline);
     if (r->udp_fd >= 0) close(r->udp_fd);
@@ -1156,13 +1219,17 @@ void video_renderer_webos_destroy(video_renderer_t *renderer) {
     free(renderer);
 }
 
-/* Called with +1 on connection init and -1 on connection teardown.
- * The app is shown while at least one client connection is open. */
+/* Called with +1 on a mirroring SETUP and -1 on its teardown. */
 void video_renderer_webos_update_background(video_renderer_t *renderer, int type) {
     video_renderer_webos_t *r = (video_renderer_webos_t *)renderer;
     pthread_mutex_lock(&r->lock);
     if (type > 0) {
         r->connections++;
+        if (!r->pipeline_running && !start_mirror_pipeline(r)) {
+            printf("[webos-video] could not start mirror pipeline\n");
+            pthread_mutex_unlock(&r->lock);
+            return;
+        }
         if (!r->app_launched) {
             wake_screen();
             launch_app(r);
@@ -1200,6 +1267,7 @@ void video_renderer_webos_update_background(video_renderer_t *renderer, int type
     } else if (type < 0 && r->connections > 0) {
         r->connections--;
         if (r->connections == 0) {
+            stop_mirror_pipeline(r);
             if (r->app_launched) close_app(r);
             /* iOS may drop the connection while the user types the code:
              * keep the code on screen for its reconnect */
@@ -1214,6 +1282,7 @@ void video_renderer_webos_update_background(video_renderer_t *renderer, int type
                 restore_screen();
             }
             gop_clear(r);
+            r->gop_valid = 0;
             audio_renderer_webos_session_end();
             r->stream_width = r->stream_height = 0;
             if (r->sps_pps) {
@@ -1226,7 +1295,6 @@ void video_renderer_webos_update_background(video_renderer_t *renderer, int type
 }
 
 static const video_renderer_funcs_t video_renderer_webos_funcs = {
-    .start = video_renderer_webos_start,
     .render_buffer = video_renderer_webos_render_buffer,
     .flush = video_renderer_webos_flush,
     .destroy = video_renderer_webos_destroy,

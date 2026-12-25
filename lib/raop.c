@@ -81,6 +81,7 @@ struct raop_conn_s {
 
     int authenticated;          /* passed access control (or none is set) */
     int pin_paired;             /* paired with the code or password on this connection */
+    int video_started;
 };
 typedef struct raop_conn_s raop_conn_t;
 
@@ -368,6 +369,10 @@ conn_request(void *ptr, http_request_t *request, http_response_t **response) {
             conn->raop_rtp = NULL;
             raop_rtp_mirror_destroy(conn->raop_rtp_mirror);
             conn->raop_rtp_mirror = NULL;
+            if (conn->video_started && conn->raop->callbacks.conn_destroy) {
+                conn->video_started = 0;
+                conn->raop->callbacks.conn_destroy(conn->raop->callbacks.cls);
+            }
         }
     }
     if (handler != NULL) {
@@ -387,12 +392,8 @@ conn_destroy(void *ptr) {
 
     logger_log(conn->raop->logger, LOGGER_INFO, "Destroying connection");
 
-    if (conn->raop->callbacks.conn_destroy) {
+    if (conn->raop->callbacks.conn_destroy && !conn->raop->callbacks.video_setup) {
         conn->raop->callbacks.conn_destroy(conn->raop->callbacks.cls);
-    }
-
-    if (conn->raop_ntp) {
-        raop_ntp_destroy(conn->raop_ntp);
     }
     if (conn->raop_rtp) {
         /* This is done in case TEARDOWN was not called */
@@ -401,6 +402,12 @@ conn_destroy(void *ptr) {
     if (conn->raop_rtp_mirror) {
         /* This is done in case TEARDOWN was not called */
         raop_rtp_mirror_destroy(conn->raop_rtp_mirror);
+    }
+    if (conn->video_started && conn->raop->callbacks.conn_destroy) {
+        conn->raop->callbacks.conn_destroy(conn->raop->callbacks.cls);
+    }
+    if (conn->raop_ntp) {
+        raop_ntp_destroy(conn->raop_ntp);
     }
 
     conn->raop->callbacks.video_flush(conn->raop->callbacks.cls);

@@ -128,6 +128,13 @@ static void *pacing_thread(void *arg) {
 
     clock_gettime(CLOCK_MONOTONIC, &next);
     while (r->running) {
+        if (!video_renderer_webos_audio_active(r->video_renderer)) {
+            clock_gettime(CLOCK_MONOTONIC, &next);
+            timespec_add_ns(&next, 50000000L);
+            clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, NULL);
+            carry = 0;
+            continue;
+        }
         take_frame(r, pcm);
         encode_and_push(r, pcm);
 

@@ -10,6 +10,8 @@
 #define WEBOS_AUDIO_RATE 44100
 #define WEBOS_AUDIO_CHANNELS 2
 
+int video_renderer_webos_audio_active(video_renderer_t *renderer);
+
 /* Push one ADTS AAC-LC frame. Dropped unless a mirroring session is streaming. */
 void video_renderer_webos_push_audio(video_renderer_t *renderer, const unsigned char *adts, int len);
 

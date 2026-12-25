@@ -60,6 +60,8 @@ This path is available in Developer Mode. Screen mirroring continues to use
 the existing Miracast player and AAC audio.
 AirPlay Music displays the supplied cover artwork in a full-screen view,
 with the track title, artist and album overlaid.
+The Miracast pipeline runs during screen mirroring and releases its media
+queues when the last mirroring session ends. Standalone audio uses Web Audio.
 
 Standalone audio from an iPhone was verified on an LG 43UJ634V running
 webOS 3.9 (firmware 06.10.75) in Developer Mode, using the TV's speakers.

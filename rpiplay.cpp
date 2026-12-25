@@ -397,16 +397,18 @@ int start_server(std::vector<char> hw_addr, std::string name, bool debug_log,
                  video_renderer_config_t const *video_config, audio_renderer_config_t const *audio_config) {
     raop_callbacks_t raop_cbs;
     memset(&raop_cbs, 0, sizeof(raop_cbs));
-    raop_cbs.conn_init = conn_init;
     raop_cbs.conn_destroy = conn_destroy;
     raop_cbs.audio_process = audio_process;
 #ifdef HAS_WEBOS_ALAC
+    raop_cbs.video_setup = conn_init;
     raop_cbs.alac_start = webos_alac_start;
     raop_cbs.alac_process = webos_alac_process;
     raop_cbs.alac_metadata = webos_alac_metadata;
     raop_cbs.alac_artwork = webos_alac_artwork;
     raop_cbs.alac_flush = webos_alac_flush;
     raop_cbs.alac_stop = webos_alac_stop;
+#else
+    raop_cbs.conn_init = conn_init;
 #endif
     raop_cbs.video_process = video_process;
     raop_cbs.audio_flush = audio_flush;
@@ -469,7 +471,8 @@ int start_server(std::vector<char> hw_addr, std::string name, bool debug_log,
         return -1;
     }
 
-    if (video_renderer) video_renderer->funcs->start(video_renderer);
+    if (video_renderer && video_renderer->funcs->start)
+        video_renderer->funcs->start(video_renderer);
     if (audio_renderer) audio_renderer->funcs->start(audio_renderer);
 
     unsigned short port = 0;

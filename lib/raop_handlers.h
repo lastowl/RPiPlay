@@ -618,6 +618,10 @@ raop_handler_setup(raop_conn_t *conn,
                     logger_log(conn->raop->logger, LOGGER_DEBUG, "streamConnectionID = %llu", stream_connection_id);
 
                     if (conn->raop_rtp_mirror) {
+                        if (!conn->video_started && conn->raop->callbacks.video_setup) {
+                            conn->video_started = 1;
+                            conn->raop->callbacks.video_setup(conn->raop->callbacks.cls);
+                        }
                         raop_rtp_init_mirror_aes(conn->raop_rtp_mirror, stream_connection_id);
                         raop_rtp_start_mirror(conn->raop_rtp_mirror, use_udp, &dport);
                         logger_log(conn->raop->logger, LOGGER_DEBUG, "Mirroring initialized successfully");
