@@ -20,6 +20,8 @@ typedef struct http_request_s http_request_t;
 
 http_request_t *http_request_init(void);
 
+/* Parse at most one message. Returns consumed bytes, or -1 on error. */
+int http_request_consume(http_request_t *request, const char *data, int datalen);
 int http_request_add_data(http_request_t *request, const char *data, int datalen);
 int http_request_is_complete(http_request_t *request);
 int http_request_has_error(http_request_t *request);

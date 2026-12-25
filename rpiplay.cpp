@@ -35,7 +35,23 @@
 #endif
 
 #include "log.h"
+#ifdef RPIPLAY_CLASSIC
+#include "webos-build/classic_music.h"
+#endif
+#include "lib/live_format.h"
 #include "lib/raop.h"
+#include "lib/mfi_sap.h"
+extern "C" {
+#include "lib/hap_pairing.h"
+}
+#ifdef RPIPLAY_WEBOS
+#include "lib/mirror_test.h"
+#include "webos-build/buffered_worker.h"
+#ifdef RPIPLAY_WITH_ALAC
+#include "webos-build/realtime_view.h"
+#include "webos-build/volume_watch.h"
+#endif
+#endif
 #include "lib/stream.h"
 #include "lib/logger.h"
 #include "lib/dnssd.h"
@@ -73,7 +89,7 @@ typedef struct audio_renderer_list_entry_s {
     audio_init_func_t init_func;
 } audio_renderer_list_entry_t;
 
-static bool running = false;
+static volatile sig_atomic_t running = 1;
 static dnssd_t *dnssd = NULL;
 static raop_t *raop = NULL;
 static video_init_func_t video_init_func = NULL;
@@ -213,7 +229,21 @@ void print_info(char *name) {
 }
 
 int main(int argc, char *argv[]) {
+#ifdef RPIPLAY_ROOT_ONLY
+    if (geteuid() != 0) {
+        fprintf(stderr, "This development receiver requires the root supervisor.\n");
+        return 1;
+    }
+    // Match the installed Hybrid beta. Preserve explicit supervisor choices.
+    setenv("RPIPLAY_MODE", "hybrid", 0);
+    setenv("RPIPLAY_RELOCK_TEST", "1", 0);
+    setenv("RPIPLAY_PEERSX_TEST", "1", 0);
+#endif
     init_signals();
+
+    /* Redirected stdout is block-buffered; keep the RTSP log readable while
+     * a session is being diagnosed. */
+    setvbuf(stdout, NULL, _IOLBF, 0);
     
     std::string server_name = DEFAULT_NAME;
     std::vector<char> server_hw_addr = DEFAULT_HW_ADDRESS;
@@ -302,17 +332,38 @@ int main(int argc, char *argv[]) {
         parse_hw_addr(mac_address, server_hw_addr);
     }
 
+#ifdef RPIPLAY_CLASSIC
+    // Spawn before creating threads or opening any of the main receiver's sockets.
+    if (audio_config.device != AUDIO_DEVICE_NONE) classic_start(server_name);
+#endif
     if (start_server(server_hw_addr, server_name, debug_log, &video_config, &audio_config) != 0) {
+#ifdef RPIPLAY_CLASSIC
+        classic_stop();
+#endif
         return 1;
     }
 
-    running = true;
     while (running) {
         sleep(1);
+#ifdef RPIPLAY_CLASSIC
+        classic_check();
+#endif
     }
 
+#ifdef RPIPLAY_CLASSIC
+    classic_stop();
+#endif
+#ifdef RPIPLAY_WEBOS
+    // Withdraw services on the main thread. Keep the renderer's fast exit
+    // so shutdown never waits for an active webOS playback pipeline.
+    dnssd_unregister_raop(dnssd);
+    dnssd_unregister_airplay(dnssd);
+    dnssd_unregister_hap(dnssd);
+    _exit(0);
+#else
     LOGI("Stopping...");
     stop_server();
+#endif
 }
 
 // Server callbacks
@@ -324,8 +375,14 @@ extern "C" void conn_destroy(void *cls) {
     if (video_renderer) video_renderer->funcs->update_background(video_renderer, -1);
 }
 
+extern "C" void output_reset(void *cls) {
+    if (video_renderer) video_renderer->funcs->update_background(video_renderer, 0);
+}
+
 extern "C" void audio_process(void *cls, raop_ntp_t *ntp, aac_decode_struct *data) {
     if (audio_renderer != NULL) {
+        if (audio_renderer->funcs->set_format)
+            audio_renderer->funcs->set_format(audio_renderer, data->format, data->spf);
         audio_renderer->funcs->render_buffer(audio_renderer, ntp, data->data, data->data_len, data->pts);
     }
 }
@@ -333,6 +390,8 @@ extern "C" void audio_process(void *cls, raop_ntp_t *ntp, aac_decode_struct *dat
 extern "C" void video_process(void *cls, raop_ntp_t *ntp, h264_decode_struct *data) {
     if (video_renderer != NULL) {
         video_renderer->funcs->render_buffer(video_renderer, ntp, data->data, data->data_len, data->pts, data->frame_type);
+        data->want_key = (data->frame_type & 1) && video_renderer->funcs->wants_key &&
+            video_renderer->funcs->wants_key(video_renderer);
     }
 }
 
@@ -340,8 +399,22 @@ extern "C" void audio_flush(void *cls) {
     if (audio_renderer) audio_renderer->funcs->flush(audio_renderer);
 }
 
+extern "C" void video_end(void *cls) {
+    if (video_renderer && video_renderer->funcs->mirror_end) video_renderer->funcs->mirror_end(video_renderer);
+}
+
 extern "C" void video_flush(void *cls) {
     if (video_renderer) video_renderer->funcs->flush(video_renderer);
+}
+
+static int video_control(void *, video_control_t *control) {
+    return video_renderer && video_renderer->funcs->control &&
+        video_renderer->funcs->control(video_renderer, control);
+}
+
+extern "C" void video_play_url(void *cls, const char *url, double start_position) {
+    if (video_renderer && video_renderer->funcs->play_url)
+        video_renderer->funcs->play_url(video_renderer, url, start_position);
 }
 
 extern "C" void audio_set_volume(void *cls, float volume) {
@@ -360,6 +433,8 @@ extern "C" float audio_get_volume(void *cls) {
 /* Provided by a renderer that can put the code on screen (webOS: the player
  * page); without one the code only goes to the log. */
 extern "C" void webos_show_pin(const char *pin) __attribute__((weak));
+/* Optional DIAL/SSDP responder (webos-build/dial.c, opt-in RPIPLAY_DIAL). */
+extern "C" void webos_dial_start(const char *name, const unsigned char *hw, int hwlen) __attribute__((weak));
 
 extern "C" void display_pin(void *cls, const char *pin) {
     if (pin) LOGI("AirPlay code: %s", pin);
@@ -396,10 +471,16 @@ int start_server(std::vector<char> hw_addr, std::string name, bool debug_log,
     memset(&raop_cbs, 0, sizeof(raop_cbs));
     raop_cbs.conn_init = conn_init;
     raop_cbs.conn_destroy = conn_destroy;
+    raop_cbs.output_reset = output_reset;
     raop_cbs.audio_process = audio_process;
     raop_cbs.video_process = video_process;
     raop_cbs.audio_flush = audio_flush;
     raop_cbs.video_flush = video_flush;
+    raop_cbs.video_end = video_end;
+    raop_cbs.video_play_url = video_play_url;
+#ifdef RPIPLAY_WEBOS
+    raop_cbs.video_control = video_control;
+#endif
     raop_cbs.audio_set_volume = audio_set_volume;
     raop_cbs.audio_get_volume = audio_get_volume;
     raop_cbs.display_pin = display_pin;
@@ -411,7 +492,35 @@ int start_server(std::vector<char> hw_addr, std::string name, bool debug_log,
      *   RPIPLAY_PAIRED   file listing paired devices (pin and password modes)
      *   RPIPLAY_KEYFILE  file keeping the receiver's pairing key (read by
      *                    raop_init; without it, devices must pair again
-     *                    after every restart) */
+     *                    after every restart)
+     *   RPIPLAY_MFI_SAP_DIR  directory with identity.pk8 + certificate.p7b
+     *                    (a licensed MFi key pair, DiPlay layout); answers
+     *                    POST /auth-setup for protected audio and advertises
+     *                    feature bit 26 only when a method=1 M4 signer is
+     *                    also configured (below). Kept out of git like all keys.
+     *   RPIPLAY_MFI_KEY / RPIPLAY_MFI_CERT  PEM private key and cert file for the
+     *                    pair-setup MFi (method=1) M4 signature (mfi_m4_encrypt).
+     *   RPIPLAY_MFI_ORACLE  external MFi signer for that same M4: a shell command
+     *                    that takes one 64-hex SHA-256(challenge) argument and
+     *                    prints the 64-byte raw r||s signature in hex (e.g.
+     *                    "ssh <signer-host> <signer-command> sign"). This
+     *                    oracle/proxy keeps the key off this host and was how
+     *                    the MFi channel was tested. Paired with a Software
+     *                    Authentication cert in RPIPLAY_MFI_CERT, it passes
+     *                    AirPlaySender's MFAACertificateManager check, which a
+     *                    DiPlay cert does not. */
+    const char *mfi_dir = getenv("RPIPLAY_MFI_SAP_DIR");
+    if (mfi_dir && *mfi_dir) {
+        if (mfi_sap_load_dir(mfi_dir))
+            LOGE("RPIPLAY_MFI_SAP_DIR=%s: no valid P-256 identity.pk8 + "
+                 "certificate.p7b pair; DRM audio stays off", mfi_dir);
+        else if (!hap_pairing_mfi_m4_available())
+            LOGI("MFi-SAP identity loaded from %s: /auth-setup enabled, but no "
+                 "pair-setup M4 signer (RPIPLAY_MFI_KEY/CERT or RPIPLAY_MFI_ORACLE): "
+                 "MFi capability stays off", mfi_dir);
+        else
+            LOGI("MFi-SAP identity loaded from %s: /auth-setup and MFi pairing enabled", mfi_dir);
+    }
     const char *access_env = getenv("RPIPLAY_ACCESS");
     const char *password = getenv("RPIPLAY_PASSWORD");
     std::string access_name = access_env ? access_env : "open";
@@ -423,6 +532,67 @@ int start_server(std::vector<char> hw_addr, std::string name, bool debug_log,
         LOGE("RPIPLAY_ACCESS=%s not understood (or no RPIPLAY_PASSWORD): AirPlay is open", access_name.c_str());
     }
 
+    /* AirPlay dialect, from RPIPLAY_MODE:
+     *   ap1 (default)  plaintext RTSP + FairPlay AES-CTR mirror
+     *   ap2            advertise AirPlay 2, ChaCha20-Poly1305 mirror when paired
+     *   hybrid         advertise both; pick ChaCha when paired, else AES      */
+    const char *mode_env = getenv("RPIPLAY_MODE");
+    std::string mode_name = mode_env ? mode_env : "ap1";
+    int mode = RAOP_MODE_AP1;
+    if (mode_name == "ap2" || mode_name == "2") mode = RAOP_MODE_AP2;
+    else if (mode_name == "hybrid" || mode_name == "both") mode = RAOP_MODE_HYBRID;
+    else if (mode_name != "ap1" && mode_name != "1" && mode_name != "current")
+        LOGE("RPIPLAY_MODE=%s not understood (use ap1, ap2 or hybrid): AirPlay 1", mode_name.c_str());
+
+#ifdef RPIPLAY_WEBOS
+    mirror_profile_init(mode != RAOP_MODE_AP1);
+    const char *buffered = getenv("RPIPLAY_BUFFERED_AUDIO");
+#ifdef RPIPLAY_MUSIC_TEST
+    if (!buffered) buffered = "1";
+#endif
+    // Unprivileged receivers can try real-time ALAC without the PTP listener.
+    bool realtime_only = false;
+#ifdef RPIPLAY_WITH_ALAC
+    const char *realtime = getenv("RPIPLAY_REALTIME_ONLY");
+    realtime_only = mode != RAOP_MODE_AP1 && geteuid() != 0 &&
+                    realtime && !strcmp(realtime, "1");
+    if (realtime_only) LOGI("AirPlay 2 audio: real-time ALAC (NTP only)");
+#endif
+    if (!realtime_only && mode != RAOP_MODE_AP1 && buffered && !strcmp(buffered, "1")) {
+        raop_cbs.buffered_start = [](void *, buffered_session_t *s, ptp_t *clock) -> void * {
+            return buffered_worker_start(video_renderer, s, clock);
+        };
+        raop_cbs.buffered_stop = buffered_worker_stop;
+        raop_cbs.buffered_device_volume = audio_config->device != AUDIO_DEVICE_NONE;
+        raop_cbs.buffered_formats = 3ULL << 22; // AAC-LC at 44.1 and 48 kHz
+#ifdef RPIPLAY_WITH_ALAC
+        raop_cbs.buffered_formats |= buffered_format_mask();
+#endif
+    }
+    if (audio_config->device != AUDIO_DEVICE_NONE) {
+        raop_cbs.volume_watch_start = volume_watch_start;
+        raop_cbs.volume_watch_stop = volume_watch_stop;
+    }
+#ifdef RPIPLAY_WITH_ALAC
+    if (realtime_only || raop_cbs.buffered_start ||
+        (mode == RAOP_MODE_AP1 && audio_config->device != AUDIO_DEVICE_NONE)) {
+        raop_cbs.music_open = [](int codec, unsigned rate, unsigned spf, unsigned bits) -> void * {
+            return realtime_view_open(video_renderer, codec, rate, spf, bits);
+        };
+        raop_cbs.music_coverart = realtime_view_coverart;
+        raop_cbs.music_bind_remote = realtime_view_bind_remote;
+        raop_cbs.music_reserve = realtime_view_reserve;
+        raop_cbs.music_metadata = realtime_view_metadata;
+        raop_cbs.music_progress = realtime_view_progress;
+        raop_cbs.music_packet = realtime_view_packet;
+        raop_cbs.music_packet_at = realtime_view_packet_at;
+        raop_cbs.music_clock = realtime_view_clock;
+        raop_cbs.music_tick = realtime_view_tick;
+        raop_cbs.music_flush = realtime_view_flush;
+        raop_cbs.music_close = realtime_view_close;
+    }
+#endif
+#endif
     raop = raop_init(10, &raop_cbs);
     if (raop == NULL) {
         LOGE("Error initializing raop!");
@@ -432,6 +602,17 @@ int start_server(std::vector<char> hw_addr, std::string name, bool debug_log,
     raop_set_log_callback(raop, log_callback, NULL);
     raop_set_log_level(raop, debug_log ? RAOP_LOG_DEBUG : LOGGER_INFO);
     raop_set_access(raop, access, password, getenv("RPIPLAY_PAIRED"));
+    raop_set_mode(raop, mode);
+#ifdef RPIPLAY_WEBOS
+    raop_set_tv_model(raop, mirror_profile_tv_model());
+#endif
+    /* Mac Music's classic audio route, beside video links and mirroring.
+     * Open access only: the route is untested with a code or password.
+     * RPIPLAY_AP1_MUSIC=0 turns it off. */
+    const char *ap1_music = getenv("RPIPLAY_AP1_MUSIC");
+    const int classic = access == RAOP_ACCESS_OPEN && !(ap1_music && !strcmp(ap1_music, "0")) &&
+                        raop_set_classic_audio(raop, 1);
+    if (classic) LOGI("AirPlay 1 music: on");
     switch (access) {
         case RAOP_ACCESS_PIN: LOGI("AirPlay access: a code on the TV, once per device"); break;
         case RAOP_ACCESS_PIN_ALWAYS: LOGI("AirPlay access: a code on the TV every session"); break;
@@ -461,22 +642,56 @@ int start_server(std::vector<char> hw_addr, std::string name, bool debug_log,
     if (video_renderer) video_renderer->funcs->start(video_renderer);
     if (audio_renderer) audio_renderer->funcs->start(audio_renderer);
 
-    unsigned short port = 0;
-    raop_start(raop, &port);
+    /* Fixed ports keep iOS's mDNS cache valid across receiver restarts;
+     * 7000/7001 are the conventional AirPlay pair. Fall back to an ephemeral
+     * port if 7000 is already taken. */
+    unsigned short port = 7000;
+    if (raop_start(raop, &port) <= 0) {
+        LOGE("Port 7000 unavailable, using an ephemeral port");
+        port = 0;
+        raop_start(raop, &port);
+    }
     raop_set_port(raop, port);
 
+    /* Optional diagnostic suffix (RPIPLAY_ADVERT_SUFFIX). Normal operation
+     * uses the receiver's real name and MAC so the TV shows up under its
+     * proper identity. */
+    const bool tv = getenv("RPIPLAY_PROFILE") &&
+                    (!strcmp(getenv("RPIPLAY_PROFILE"), "tv") ||
+                     !strcmp(getenv("RPIPLAY_PROFILE"), "video"));
+    std::string svc_name = name;
+    const char *sfx = getenv("RPIPLAY_ADVERT_SUFFIX");
+    if (sfx && *sfx)
+        svc_name += sfx;
+
     int error;
-    dnssd = dnssd_init(name.c_str(), strlen(name.c_str()), hw_addr.data(), hw_addr.size(), &error);
+    dnssd = dnssd_init(svc_name.c_str(), strlen(svc_name.c_str()),
+                       hw_addr.data(), hw_addr.size(), &error);
     if (error) {
         LOGE("Could not initialize dnssd library!");
         return -2;
     }
 
     raop_set_dnssd(raop, dnssd);
-    dnssd_set_access(dnssd, access == RAOP_ACCESS_OPEN ? 0 : access == RAOP_ACCESS_PASSWORD ? 2 : 1);
+    dnssd_set_features(dnssd, raop_get_features_txt(raop));
+    dnssd_set_classic(dnssd, classic);
+    // Use matching AirPlay 2 features and source version on the RAOP record.
+    dnssd_set_buffered(dnssd, raop_cbs.buffered_formats != 0 || raop_cbs.music_open);
+    dnssd_set_profile(dnssd, tv, raop_get_model(raop),
+                      tv ? "0x644" : "0x4", raop_get_srcvers(raop));
+    dnssd_set_access(dnssd, access == RAOP_ACCESS_OPEN ? 0 : access == RAOP_ACCESS_PASSWORD ? 2 :
+                     raop_get_mode(raop) == RAOP_MODE_AP1 ? 1 : access == RAOP_ACCESS_PIN ? 3 : 4);
 
-    dnssd_register_raop(dnssd, port);
-    dnssd_register_airplay(dnssd, port + 1);
+    /* Both listeners belong to this receiver. Publish their actual bound
+     * ports with the same device ID and name, including on port fallback. */
+    if (!tv)
+        dnssd_register_raop(dnssd, port);
+    dnssd_register_airplay(dnssd, raop_get_airplay_port(raop));
+    if (tv)
+        dnssd_register_hap(dnssd, raop_get_airplay_port(raop));
+
+    if (webos_dial_start)
+        webos_dial_start(name.c_str(), (const unsigned char *) hw_addr.data(), (int) hw_addr.size());
 
     return 0;
 }
@@ -485,6 +700,7 @@ int stop_server() {
     raop_destroy(raop);
     dnssd_unregister_raop(dnssd);
     dnssd_unregister_airplay(dnssd);
+    dnssd_unregister_hap(dnssd);
     // If we don't destroy these two in the correct order, we get a deadlock from the ilclient library
     if (audio_renderer) audio_renderer->funcs->destroy(audio_renderer);
     if (video_renderer) video_renderer->funcs->destroy(video_renderer);

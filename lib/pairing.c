@@ -34,6 +34,7 @@ typedef struct srp_s {
     unsigned char verifier[SRP_VERIFIER_SIZE];
     unsigned char session_key[SRP_SESSION_KEY_SIZE];
     unsigned char private_key[SRP_PRIVATE_KEY_SIZE];
+    bool proven;                /* the client showed that it knows the code */
 } srp_t;
 
 struct pairing_s {
@@ -116,6 +117,22 @@ pairing_get_ecdh_secret_key(pairing_session_t *session, unsigned char ecdh_secre
         memcpy(ecdh_secret, session->ecdh_secret, X25519_KEY_SIZE);
         return 1;
     }
+}
+
+void
+pairing_sign(pairing_t *pairing, unsigned char signature[PAIRING_SIG_SIZE],
+             const unsigned char *data, size_t len)
+{
+    assert(pairing);
+    ed25519_sign(signature, PAIRING_SIG_SIZE, data, len, pairing->ed);
+}
+
+void
+pairing_session_set_ecdh_secret(pairing_session_t *session, const unsigned char secret[X25519_KEY_SIZE])
+{
+    assert(session);
+    memcpy(session->ecdh_secret, secret, X25519_KEY_SIZE);
+    session->status = STATUS_HANDSHAKE;
 }
 
 pairing_session_t *
@@ -572,6 +589,7 @@ int
 srp_validate_proof(pairing_session_t *session, pairing_t *pairing, const unsigned char *A,
                    int len_A, unsigned char *proof, int proof_len) {
     int authenticated  = 0;
+    if (!session->srp) return -1;
     const unsigned char *B =  NULL;
     const unsigned char *b = session->srp->private_key;
     int len_b = SRP_PRIVATE_KEY_SIZE;
@@ -587,8 +605,11 @@ srp_validate_proof(pairing_session_t *session, pairing_t *pairing, const unsigne
                                                     b, len_b,
                                                     &B, &len_B, NULL, NULL, 1);
 
-    srp_verifier_verify_session(verifier, proof, &M2);
-    authenticated = srp_verifier_is_authenticated(verifier);
+    /* no verifier for a client key that is 0 modulo N */
+    if (verifier) {
+        srp_verifier_verify_session(verifier, proof, &M2);
+        authenticated = srp_verifier_is_authenticated(verifier);
+    }
     if (authenticated == 0) {
         /* HTTP 470 should be sent to client if not verified.*/
         srp_verifier_delete(verifier);
@@ -601,6 +622,7 @@ srp_validate_proof(pairing_session_t *session, pairing_t *pairing, const unsigne
         return -2;
     }
     memcpy(session->srp->session_key, session_key, len_K);
+    session->srp->proven = true;
     memcpy(proof, M2, proof_len);
     srp_verifier_delete(verifier);
     return 0;
@@ -611,6 +633,8 @@ srp_confirm_pair_setup(pairing_session_t *session, pairing_t *pairing,
     unsigned char aesKey[16] = {0}, aesIV[16] = {0};
     unsigned char hash[SHA512_DIGEST_LENGTH] = {0};
     unsigned char pk[ED25519_KEY_SIZE] = {0};
+    /* without the proof the session key is still all zero, known to anyone */
+    if (!session->srp || !session->srp->proven) return -1;
     /* decrypt client epk to get client pk, authenticate with auth_tag*/ 
 
     const char *salt = "Pair-Setup-AES-Key";

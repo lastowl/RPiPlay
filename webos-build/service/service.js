@@ -34,12 +34,17 @@ var BIN = __dirname + '/rpiplay';
 var DEFAULT_NAME = 'LG TV';
 var LOG_LINES = 200;
 var RESTART_MS = 2000;
+var ROOT_REQUIRED = false; // Enabled only in the staged root beta.
 
 var service = new Service(SERVICE_ID);
 var child = null;
 var wanted = false;         // start was asked for and stop was not
 var name = DEFAULT_NAME;
 var access = 'pin';
+var mode = 'ap1';            /* ap1 | ap2 | hybrid (RPIPLAY_MODE) */
+var classicMusic = false;
+var mirrorQuality = 'auto';
+var audioBackend = 'auto';
 var password = '';
 var idleOff = 0;            /* minutes; rooted only (the screen calls are private) */
 var SCREEN_REQUEST = '/tmp/rpiplay-screen-off';   /* rooted rpiplay polls for it */
@@ -122,7 +127,13 @@ function spawnRpiplay() {
     for (var k in process.env) env[k] = process.env[k];
     env.RPIPLAY_BUS_FD = '3';
     env.RPIPLAY_ACCESS = access;
+    env.RPIPLAY_MODE = mode;
+    env.RPIPLAY_MIRROR_QUALITY = mirrorQuality;
+    env.RPIPLAY_MIRROR_QUALITY_FILE = DATA + '/mirror-quality';
+    env.RPIPLAY_AUDIO_BACKEND_FILE = DATA + '/audio-backend';
+    env.RPIPLAY_AUDIO_DELAY_FILE = DATA + '/audio-delay';
     if (password) env.RPIPLAY_PASSWORD = password; else delete env.RPIPLAY_PASSWORD;
+    env.RPIPLAY_HAP_PAIRS = DATA + '/hap-pairs';
     if (dataDir()) {
         env.RPIPLAY_KEYFILE = DATA + '/key.pem';
         env.RPIPLAY_PAIRED = DATA + '/paired';
@@ -154,8 +165,30 @@ function dataDir() {
     try { return fs.statSync(DATA).isDirectory(); } catch (e2) { return false; }
 }
 
+/* RPiPlay reads these files itself: the audio output for each session, the
+ * mirroring quality while it runs. */
+function writeAudioBackend() { return writeChoice('audio-backend', audioBackend); }
+
+function writeChoice(file, value) {
+    if (!dataDir()) return value === 'auto';
+    var path = DATA + '/' + file, tmp = path + '.' + process.pid;
+    try {
+        try { fs.unlinkSync(tmp); } catch (e) {}
+        fs.writeFileSync(tmp, value + '\n', { mode: 384, flag: 'wx' });
+        fs.renameSync(tmp, path);
+        return true;
+    } catch (e) {
+        note('cannot save ' + file + ': ' + e.message);
+        return false;
+    }
+}
+
 function confText(forget) {
-    return 'access=' + access + '\n' + (password ? 'password=' + password + '\n' : '') +
+    return 'access=' + access + '\n' + 'mode=' + mode + '\n' +
+        (ROOT_REQUIRED ? 'classic=' + (classicMusic ? '1' : '0') + '\n' : '') +
+        'quality=' + mirrorQuality + '\n' +
+        'audio=' + audioBackend + '\n' +
+        (password ? 'password=' + password + '\n' : '') +
         'idleoff=' + idleOff + '\n' +
         (forget ? 'forget=' + forget + '\n' : '');
 }
@@ -183,6 +216,18 @@ function takeSettings(payload) {
         access = a;
         changed = true;
     }
+    var audio = payload && payload.audioBackend;
+    if (['auto', 'pulse', 'omx', 'omx24'].indexOf(audio) >= 0) audioBackend = audio;
+    var quality = payload && payload.mirrorQuality;
+    if (['auto', 'hd60', 'qhd60', 'fit60', 'uhd30', 'hevc60', 'wide59', 'hevc51', 'full42', 'adaptive', 'hevc30'].indexOf(quality) >= 0 && quality !== mirrorQuality)
+        mirrorQuality = quality;
+    var md = payload && payload.mode;
+    if (ROOT_REQUIRED && payload && typeof payload.classicMusic === 'boolean')
+        classicMusic = payload.classicMusic;
+    if (typeof md === 'string' && /^(ap1|ap2|hybrid)$/.test(md) && md !== mode) {
+        mode = md;
+        changed = true;
+    }
     if (typeof pw === 'string' && /^[A-Za-z0-9]{0,32}$/.test(pw) && pw !== password) {
         password = pw;
         changed = true;
@@ -195,16 +240,73 @@ function takeSettings(payload) {
     return changed;
 }
 
+var HOME_APPS = '/tmp/rpiplay-homekit-apps.json';
+function homeCatalog() {
+    try {
+        var st = fs.lstatSync(HOME_APPS);
+        if (!st.isFile() || st.uid !== 0 || st.size > 262144) return null;
+        var apps = JSON.parse(fs.readFileSync(HOME_APPS, 'utf8'));
+        return Array.isArray(apps) ? apps : null;
+    } catch (e) { return null; }
+}
+service.register('homekitApps', function (message) {
+    function fail() { message.respond({returnValue:false}); }
+    if (message.sender !== 'com.rpiplay.airplay') return fail();
+    var apps = homeCatalog();
+    if (!apps) return fail();
+    var path = DATA + '/homekit-apps.json', tmp = path + '.' + process.pid;
+    var selected = message.payload && message.payload.selected;
+    try {
+        if (selected !== undefined) {
+            if (!Array.isArray(selected) || selected.length > 32 || !dataDir()) return fail();
+            var allowed = apps.map(function (a) { return a.AppID; });
+            if (selected.some(function (id) { return allowed.indexOf(id) === -1; })) return fail();
+            try { fs.unlinkSync(tmp); } catch (ignore) {}
+            fs.writeFileSync(tmp, JSON.stringify(selected), {mode:384,flag:'wx'});
+            fs.renameSync(tmp, path);
+        } else {
+            selected = fs.existsSync(path) ? JSON.parse(fs.readFileSync(path,'utf8')) : [];
+        }
+        if (!Array.isArray(selected)) return fail();
+        message.respond({returnValue:true,apps:apps.map(function (a) {
+            return {id:a.AppID,title:a.Name,enabled:selected.indexOf(a.AppID) >= 0};
+        })});
+    } catch (e) { fail(); }
+});
+
+function rootPolicy(pid) {
+    if (!pid) return null;
+    try {
+        var path = '/tmp/rpiplay-policy', st = fs.lstatSync(path);
+        if (!st.isFile() || st.uid !== 0 || st.size > 80) return null;
+        var fields = /^(\d+) (open|pin|pin-always|password|-) (ap1|ap2|hybrid|-) ([01])(?: ([01x-]))?$/.exec(
+            fs.readFileSync(path, 'utf8').trim());
+        if (fields && fields[1] === String(pid)) return {
+            access: fields[2] === '-' ? null : fields[2],
+            mode: fields[3] === '-' ? null : fields[3],
+            passwordLocked: fields[4] === '1',
+            classic: fields[5] === '1' || fields[5] === '0' ? fields[5] === '1' : null,
+            classicUnavailable: fields[5] === 'x'
+        };
+    } catch (ignore) {}
+    return null;
+}
+
 function status() {
     var rooted = rootedRpiplay();
     return {
         returnValue: true,
         mode: rooted ? 'root' : (child ? 'service' : 'off'),
         running: !!(rooted || child),
+        rootPolicy: rootPolicy(rooted),
+        homekit: !!rooted && !!homeCatalog(),
         name: rooted ? null : name,
         pid: rooted ? Number(rooted) : (child ? child.pid : null),
         busCalls: calls,
-        access: access
+        access: access,
+        airplayMode: mode,
+        mirrorQuality: mirrorQuality,
+        audioBackend: audioBackend
     };
 }
 
@@ -213,13 +315,19 @@ service.register('start', function (message) {
     if (typeof asked === 'string' && asked.trim()) name = asked.trim().slice(0, 63);
     var changed = takeSettings(message.payload);
     if (rootedRpiplay()) {
-        writeRootedConf(null);
+        if (!writeRootedConf(null))
+            return message.respond({ returnValue: false, errorText: 'Could not save receiver settings.' });
         return message.respond(status());
     }
+    if (ROOT_REQUIRED)
+        return message.respond({ returnValue: false, errorText: 'RPiPlay Beta requires root.' });
+    var saved = writeAudioBackend();
+    if (!writeChoice('mirror-quality', mirrorQuality)) saved = false;
     if (changed && child) child.kill();   /* restarts with the new settings */
     wanted = true;
     holdOpen();
     if (!child && !restartTimer) spawnRpiplay();
+    if (!saved) return message.respond({ returnValue: false, errorText: 'Could not save receiver settings.' });
     message.respond(status());
 });
 
@@ -230,10 +338,25 @@ service.register('forget', function (message) {
         var ok = writeRootedConf(String(Date.now()));
         return message.respond({ returnValue: ok });
     }
-    try { fs.unlinkSync(DATA + '/paired'); } catch (e) {}
-    if (child) child.kill();
-    note('paired devices forgotten');
-    message.respond({ returnValue: true });
+    function clearPairings() {
+        var cleared = true;
+        ['paired', 'hap-pairs'].forEach(function (file) {
+            try { fs.unlinkSync(DATA + '/' + file); } catch (e) {
+                if (e.code !== 'ENOENT') cleared = false;
+            }
+        });
+        note(cleared ? 'paired devices forgotten' : 'could not clear all paired devices');
+        message.respond({ returnValue: cleared });
+    }
+    // Let the current writer exit before clearing its records. The normal
+    // exit handler schedules a restart with the existing settings.
+    if (!child) return clearPairings();
+    var current = child;
+    current.once('exit', clearPairings);
+    if (!current.kill()) {
+        current.removeListener('exit', clearPairings);
+        message.respond({ returnValue: false });
+    }
 });
 
 /* Screen off now, AirPlay stays on. Only the rooted rpiplay can do it. */

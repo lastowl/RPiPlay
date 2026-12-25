@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html>
 <head>
+<meta charset="utf-8">
 <style>
 html, body {
     margin: 0;
@@ -20,15 +21,23 @@ html, body {
     font: 44px sans-serif;
     background: transparent;
 }
-#status { top: 22%; }
+#status { top: 8%; }
 #status small { display: block; font-size: 28px; color: #bbb; margin-top: 18px; }
-#menu { width: 1100px; margin: 50px auto 0; text-align: left; font-size: 32px; }
-#menu .row { padding: 18px 30px; margin: 8px 0; border-radius: 10px; background: #1b1b1b; }
+#menu { width: 1100px; max-width: 92%; margin: 30px auto 0; text-align: left; font-size: 32px; }
+#menu .row { padding: 8px 30px; margin: 5px 0; border-radius: 10px; background: #1b1b1b; }
 #menu .row.sel { background: #2f5fd0; }
 #menu .row span { float: right; color: #ddd; }
 #menu .row.sel span { color: #fff; }
 #menu input { font: 32px sans-serif; width: 420px; float: right; margin-top: -6px; }
 #menu .hint { font-size: 24px; color: #999; padding: 6px 30px; }
+@media (max-height: 960px) {
+    #status { top: 4%; font-size: 32px; }
+    #status small { font-size: 21px; margin-top: 8px; }
+    #menu { margin-top: 16px; font-size: 24px; }
+    #menu .row { padding: 6px 20px; margin: 4px 0; }
+    #menu input { font-size: 24px; width: 310px; margin-top: -4px; }
+    #menu .hint { font-size: 19px; padding: 4px 20px; }
+}
 #pin {
     position: absolute; z-index: 10;
     left: 50%;
@@ -53,6 +62,83 @@ html, body {
 #notice small { display: block; font-size: 28px; color: #ccc; margin-top: 18px; }
 #pin b { display: block; font-size: 150px; letter-spacing: 40px; margin: 20px 0 10px 40px; }
 #pin small { display: block; font-size: 28px; color: #bbb; }
+#perchQuality {
+    position: absolute; z-index: 4; left: 12%; right: 12%; top: 7%;
+    padding: 22px 30px; border-radius: 12px; color: white;
+    font: 28px/1.45 sans-serif; white-space: pre-line; text-align: center;
+    background: rgba(12,17,26,0.94);
+}
+#perchQuality.blocked { top: 36%; padding: 36px; }
+#mirrorPanel {
+    position: absolute; z-index: 9; left: 5%; top: 8%; width: 40%; min-width: 560px;
+    padding: 22px 24px; box-sizing: border-box; border-radius: 14px;
+    color: #fff; font: 26px sans-serif; background: rgba(12,17,26,0.94);
+}
+#mirrorPanel .row { padding: 8px 18px; margin: 4px 0; border-radius: 8px; }
+#mirrorPanel .row.sel { background: #2f5fd0; }
+#mirrorPanel .row span { float: right; }
+#mirrorPanel small { display: block; font-size: 20px; color: #ccc; margin: 6px 18px; }
+#seekCover {
+    position: absolute; z-index: 2; top: 0; left: 0; width: 100%; height: 100%;
+    background: black; color: #ddd; text-align: center; font: 32px sans-serif;
+    padding-top: 24%; box-sizing: border-box;
+}
+/* Music is rendered locally. Keep the text clear of TV overscan. */
+.music {
+    position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+    background: #0d1729;
+    background: radial-gradient(ellipse at 90% 15%, #224e60, #12233b 50%, #090e1c);
+    color: #f7fbff; font-family: sans-serif;
+}
+.music .details { position: absolute; left: 11%; top: 23%; width: 78%; }
+.music .source, .music .state {
+    font-size: 1.55vw; font-weight: bold; letter-spacing: .17em; text-transform: uppercase;
+}
+.music .source { color: #87e2d5; }
+.music .state { float: right; color: #d8e7f4; }
+.music .title, .music .artist, .music .album {
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.25;
+}
+.music .title { margin: 4vh 0 1vh; font-size: 5.1vw; font-weight: bold; }
+.music .artist { font-size: 3.1vw; color: #d8e7f4; }
+.music .album { margin-top: 1vh; font-size: 2.2vw; color: #a4bed0; }
+.music .timeline {
+    position: absolute; bottom: 20%; left: 11%; width: 78%;
+    font-size: 1.7vw; color: #cddfea;
+}
+.music .rail {
+    display: block; width: 100%; height: 10px; background: #43576b; border-radius: 8px;
+    margin-bottom: 1.4vh; overflow: hidden;
+}
+.music .elapsed, .music .duration { white-space: nowrap; line-height: 1.4; }
+.music .duration { float: right; }
+.music .controls {
+    position: absolute; bottom: 8%; left: 8%; width: 84%;
+    text-align: center; white-space: nowrap;
+}
+.music .controls button {
+    background: #20384e; color: #e5f0fc; border: 0; border-radius: 2vw;
+    margin: 0 .4vw; padding: .75vw 1.35vw; font: bold 1.45vw sans-serif;
+}
+.music .controls .primary { background: #87e2d5; color: #0d1729; min-width: 11vw; }
+.music .controls button:hover, .music .controls button:active { background: white; color: #0d1729; }
+.music .feedback {
+    position: absolute; bottom: 4%; left: 8%; width: 84%;
+    font-size: 1.25vw; text-align: center; color: #cddfea;
+}
+.music .artwork {
+    position: absolute; left: 11%; top: 23%; width: 25vw; height: 25vw;
+    object-fit: contain; background: #0d1729; border-radius: 1vw;
+    box-shadow: 0 1.5vh 4vh rgba(0,0,0,.35);
+}
+.music.has-art .details { left: 41%; top: 26%; width: 48%; }
+.music.has-art .title {
+    margin-top: 3vh; font-size: 4vw; max-height: 2.5em;
+    white-space: normal; word-wrap: break-word;
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+}
+.music.has-art .artist { font-size: 2.7vw; }
+.music.has-art .album { font-size: 2.1vw; }
 video {
     position: absolute;
     left: 0;
@@ -84,8 +170,8 @@ function report(msg) {
         encodeURIComponent(msg) + "?" + (eventSeq++);
 }
 
-var DEFAULTS = { udpPort: 5000, width: 1920, height: 1080, framerate: 30, lowLatency: true,
-                 audioCodec: "AAC", audioRate: 48000, audioChannels: 2, testFile: "", clock: false };
+var DEFAULTS = { mirrorCodec: "H264", udpPort: 5000, width: 1920, height: 1080, framerate: 30, lowLatency: true,
+                 audioCodec: "AAC", audioRate: 48000, audioChannels: 2, testFile: "", playbackToken: "", hlsPort: 0, fractional: 0, startPosition: 0, clock: false };
 
 /* Latency test (launch param "clock": true): overlay RPiPlay's clock, read
  * from http://127.0.0.1:EVENT_PORT/time, in the top left corner. The phone
@@ -207,11 +293,38 @@ var ACCESS = [
     { id: "open", label: "Anyone on the network" }
 ];
 
+/* AirPlay dialect. ap1 is the current behaviour; ap2 advertises the AirPlay 2
+ * feature set and uses the ChaCha20-Poly1305 mirror when the device pairs;
+ * hybrid advertises both and picks per session. */
+var CLASSIC_AVAILABLE = false;
+var MODES = [
+    { id: "ap1", label: "AirPlay 1 (current)" },
+    { id: "ap2", label: "AirPlay 2 only" },
+    { id: "hybrid", label: "Hybrid (1 + 2)" }
+];
+
 function setting(key, fallback) {
     try { var v = localStorage.getItem(key); return v === null ? fallback : v; } catch (e) { return fallback; }
 }
 function saveSetting(key, value) {
     try { localStorage.setItem(key, value); } catch (e) {}
+}
+function perchUHD() {
+    return perchVP9Mode() !== "off";
+}
+function perchVP9Mode() {
+    var mode = setting("perchUHD", "auto");
+    return mode === "off" || mode === "webm" || mode === "qhd60" ? mode : "auto";
+}
+// its rows are only of use with an app that sends its videos this way
+function perchKnown() {
+    return ["perchSeen", "perchUHD", "perchFallback", "perch1080p60"].some(function (k) { return setting(k, null) !== null; });
+}
+function perchFallback() {
+    return setting("perchFallback", "off") === "on";
+}
+function perch60() {
+    return setting("perch1080p60", "off") === "on";
 }
 function airplayAccess() {
     var a = setting("airplayAccess", "pin");
@@ -227,19 +340,185 @@ function accessLabel(id) {
     for (var i = 0; i < ACCESS.length; i++) if (ACCESS[i].id === id) return ACCESS[i].label;
     return id;
 }
+function airplayMode() {
+    var m = setting("airplayMode", "ap1");
+    for (var i = 0; i < MODES.length; i++) if (MODES[i].id === m) return m;
+    return "ap1";
+}
+function classicMusic() {
+    return CLASSIC_AVAILABLE && setting("classicMusic", "off") === "on";
+}
+function classicRestriction() {
+    if (rootPolicy.classicUnavailable) return "The TV profile does not support a separate music speaker.";
+    if ((rootPolicy.mode || airplayMode()) === "ap2") return "Classic Music requires AirPlay 1 or Hybrid.";
+    if ((rootPolicy.access || airplayAccess()) !== "open")
+        return "Classic Music is off. It cannot require a PIN or password.";
+    return "";
+}
+function modeLabel(id) {
+    for (var i = 0; i < MODES.length; i++) if (MODES[i].id === id) return MODES[i].label;
+    return id;
+}
+
+var MIRROR_QUALITY = [
+    { id: "auto", label: "Auto (TV model)" },
+    { id: "hd60", label: "Standard · 1080p60 H.264" },
+    { id: "qhd60", label: "Balanced · 1440p60 HEVC" },
+    { id: "fit60", label: "Wide · 3168 × 1782 HEVC 60 fps" },
+    { id: "hevc30", label: "High resolution · 4K30 HEVC" },
+    { id: "uhd30", label: "High resolution · 4K30 H.264" },
+    { id: "hevc60", label: "Experimental · 4K60 HEVC" },
+    { id: "wide59", label: "Experimental · 3200 × 1474", rate: 59 },
+    { id: "hevc51", label: "Experimental · 3456 × 1590", rate: 51 },
+    { id: "full42", label: "Experimental · 3840 × 1768", rate: 42 },
+    { id: "adaptive", label: "Adaptive · 4K60 HEVC (experimental)" }
+];
+function mirrorChoice() {
+    var id = setting("mirrorQuality", "auto");
+    for (var i = 0; i < MIRROR_QUALITY.length; i++) {
+        if (id === MIRROR_QUALITY[i].id) return i;
+    }
+    return 0;
+}
+function mirrorHint() {
+    var item = MIRROR_QUALITY[mirrorChoice()], id = item.id;
+    if (item.rate) {
+        if (airplayMode() === "ap1") return "AirPlay 1 uses 1080p60. Choose AirPlay 2 or Hybrid for this experiment.";
+        return "Matching HEVC streams signal " + item.rate + " Hz. The phone chooses the resolution. Choose Auto if the picture breaks up.";
+    }
+    if (id === "fit60") return airplayMode() === "ap1"
+        ? "AirPlay 1 uses 1080p60. Choose AirPlay 2 or Hybrid for Wide."
+        : "Offers 3168 × 1782 at 60 fps. Your device chooses the picture size. Choose Auto if the picture breaks up.";
+    if (id === "adaptive") return airplayMode() === "ap1"
+        ? "AirPlay 1 uses 1080p60. Choose AirPlay 2 or Hybrid for Adaptive."
+        : "The LG 49UF850V-ZB offers 4K60 with overscan and adjusts timing for known picture sizes. Other models use Auto.";
+    if (id === "hevc30") return airplayMode() === "ap1"
+        ? "AirPlay 1 uses 1080p60. Choose AirPlay 2 or Hybrid for HEVC."
+        : "Sharper for photos and text, at up to 30 fps. Your device chooses the picture size. Choose Auto if the picture breaks up.";
+    if (id === "hevc60") return "Experimental. Some phones show a scrambled picture. Choose Auto to recover.";
+    if (id === "qhd60") return "Use AirPlay 2 or Hybrid for HEVC. AirPlay 1 uses 1080p60.";
+    if (id === "auto") return "1440p60 HEVC on the tested LG 49UF850V with AirPlay 2 or Hybrid. Otherwise 1080p60.";
+    return "The phone chooses the actual stream size. While mirroring, press OK to change this over the picture.";
+}
+
+/* Stable IDs keep saved choices valid when new players are added.
+ * Auto preserves the launcher's queue preference on existing TVs. */
+var MIRROR_PLAYERS = [
+    { id: "auto", label: "Auto", hint: "Uses the TV’s Miracast player with the receiver’s default buffering." },
+    { id: "miracast", label: "Miracast · Low latency", queue: 1,
+      hint: "Keeps one frame in the display queue for quicker response." },
+    { id: "miracast-buffered", label: "Miracast · Buffered", queue: 9,
+      hint: "Try a larger queue if motion stutters. This can increase delay." }
+];
+function mirrorPlayerIndex() {
+    var id = setting("mirrorPlayer", "auto");
+    for (var i = 0; i < MIRROR_PLAYERS.length; i++) {
+        if (MIRROR_PLAYERS[i].id === id) return i;
+    }
+    return 0;
+}
+
+var AUDIO_BACKENDS = [
+    { id: "auto", label: "Auto", hint: "Uses OpenMAX for music on rooted UF850 TVs, with PulseAudio as the fallback. PulseAudio everywhere else." },
+    { id: "pulse", label: "PulseAudio", hint: "Uses the TV’s regular audio server. Music can skip or stop when the TV is busy." },
+    { id: "omx", label: "OpenMAX · Experimental", hint: "Tries 16-bit stereo, including for 24-bit music. Falls back to PulseAudio on error." },
+    { id: "omx24", label: "OpenMAX 24-bit · Experimental", hint: "Sends 24-bit ALAC as packed PCM. Other music stays 16-bit. Falls back to PulseAudio on error." }
+];
+function audioBackendIndex() {
+    var id = setting("audioBackend", "auto");
+    for (var i = 0; i < AUDIO_BACKENDS.length; i++) {
+        if (AUDIO_BACKENDS[i].id === id) return i;
+    }
+    return 0;
+}
+function nativeHls() {
+    return setting("hlsPlayer", "auto") === "native";
+}
+function useNativeHls(url) {
+    /* The receiver already vetted the source and supplied a plan port.
+     * Keep local playlist relays, including Perch and FCUP, on their own paths. */
+    var match = /^https?:\/\/([a-z0-9.-]+)(?::\d+)?\/[^?#]*\.m3u8(?:\?|$)/i.exec(url);
+    return nativeHls() && match && !/^(?:127\.|localhost\.?$)/i.test(match[1]);
+}
 
 var menuSel = 0;
 var menuNote = "";
 
+var rootPolicy = {};
+var hasHomeKit = false, homeApps = null, homeBusy = false, homeReturn = 0;
+function homeMenuRows() {
+    var rows = [{id:"homeSave",label:"Save Apple Home apps",value:"OK"},
+                {id:"homeCancel",label:"Cancel",value:""}];
+    homeApps.forEach(function (a) {
+        var title = a.title.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+        rows.push({id:"homeApp",label:title,value:a.enabled ? "On" : "Off"});
+    });
+    return rows;
+}
+function closeHomeMenu(note) {
+    homeApps = null;
+    menuSel = homeReturn;
+    menuNote = note;
+    renderMenu();
+}
+function homeAction(id) {
+    if (homeBusy) return;
+    if (id === "homeCancel") return closeHomeMenu("");
+    if (id === "homeApp") {
+        var item = homeApps[menuSel - 2];
+        item.enabled = !item.enabled;
+        return renderMenu();
+    }
+    var params = {};
+    if (id === "homeSave") {
+        params.selected = homeApps.filter(function (a) { return a.enabled; }).map(function (a) { return a.id; });
+        if (params.selected.length > 32) {
+            menuNote = "Choose up to 32 apps.";
+            return renderMenu();
+        }
+    } else homeReturn = menuSel;
+    homeBusy = true;
+    callService("homekitApps", params, function (r) {
+        homeBusy = false;
+        if (!r || !r.returnValue || !Array.isArray(r.apps)) {
+            menuNote = "Could not access Apple Home apps. Check the TV companion.";
+        } else if (id === "homeSave") {
+            return closeHomeMenu("Saved. Apple Home may take a moment to refresh.");
+        } else {
+            homeApps = r.apps;
+            menuSel = homeApps.length ? 2 : 0;
+        }
+        renderMenu();
+    });
+}
+
 function menuRows() {
-    var a = setting("airplayAccess", "pin");
+    if (homeApps) return homeMenuRows();
+    var a = rootPolicy.access || setting("airplayAccess", "pin");
     var rows = [];
     if (serviceMode === "root") {
         rows.push({ id: "screen", label: "Turn the screen off now", value: "" });
+        if (hasHomeKit) rows.push({id:"homeApps",label:"Apple Home apps",value:"Choose"});
         rows.push({ id: "idle", label: "Turn the screen off when idle", value: idleLabel(airplayIdleOff()) });
     }
-    rows.push({ id: "access", label: "Who can mirror", value: accessLabel(a) });
-    if (a === "password") rows.push({ id: "password", label: "Password", value: "" });
+    rows.push({ id: "access", label: "Who can mirror", locked: !!rootPolicy.access, value: accessLabel(a) });
+    rows.push({ id: "mode", label: "AirPlay mode", locked: !!rootPolicy.mode, value: modeLabel(rootPolicy.mode || airplayMode()) });
+    if (CLASSIC_AVAILABLE && serviceMode === "root") {
+        var fixed = typeof rootPolicy.classic === "boolean";
+        rows.push({id:"classic", label:"Separate AirPlay 1 music speaker", locked:fixed,
+            disabled:!!classicRestriction(), value:classicRestriction() ? "Unavailable" :
+                (fixed ? rootPolicy.classic : classicMusic()) ? "On" : "Off"});
+    }
+    rows.push({ id: "mirror", label: "Mirroring quality", value: MIRROR_QUALITY[mirrorChoice()].label });
+    rows.push({ id: "player", label: "Mirroring video player", value: MIRROR_PLAYERS[mirrorPlayerIndex()].label });
+    rows.push({ id: "hls", label: "Direct HLS video", value: nativeHls() ? "TV player" : "Auto" });
+    rows.push({ id: "audio", label: "Music output", value: AUDIO_BACKENDS[audioBackendIndex()].label });
+    if (perchKnown()) {
+        rows.push({ id: "uhd", label: "Perch VP9", value: perchVP9Mode() === "webm" ? "Native WebM trial" : perchVP9Mode() === "qhd60" ? "Prefer 1440p60" : perchUHD() ? "Auto" : "Off" });
+        rows.push({ id: "perchFallback", label: "Allow Perch quality fallback", value: perchFallback() ? "On" : "Off" });
+        rows.push({ id: "perch60", label: "Perch 1080p at 60 fps", value: perch60() ? "On" : "Off" });
+    }
+    if (a === "password" && !rootPolicy.passwordLocked) rows.push({ id: "password", label: "Password", value: "" });
     if (a === "pin" || a === "password") rows.push({ id: "forget", label: "Forget paired devices", value: "" });
     return rows;
 }
@@ -251,22 +530,43 @@ function renderMenu() {
     if (menuSel >= rows.length) menuSel = rows.length - 1;
     if (menuSel < 0) menuSel = 0;
     var html = "";
+    var limit = window.innerHeight && window.innerHeight <= 800 ? 9 : 12;
+    var first = Math.max(0, Math.min(menuSel - Math.floor(limit/2), rows.length - limit));
     rows.forEach(function (r, i) {
+        if (i < first || i >= first + limit) return;
         html += '<div class="row' + (i === menuSel ? " sel" : "") + '">' + r.label;
         if (r.id === "password") {
-            html += '<input id="pw" type="text" maxlength="32" value="' + airplayPassword() + '">';
+            html += '<input id="pw" type="password" maxlength="32" value="' + airplayPassword() + '">';
         } else if (r.value) {
-            html += "<span>" + r.value + " \u25B8</span>";
+            html += "<span>" + r.value + (r.locked ? " (root)" : r.disabled ? "" : " \u25B8") + "</span>";
         }
         html += "</div>";
     });
     var hints = {
+        homeApps: "Choose installed apps to show alongside your TV inputs in Apple Home.",
+        homeApp: "OK toggles this app. Select Save at the top to apply changes.",
+        homeSave: "Update the Apple Home input picker. AirPlay stays running.",
+        homeCancel: "Discard app changes.",
         screen: "AirPlay stays on and turns the screen back on. Any remote key does too.",
         idle: "OK to change. No remote key and no AirPlay for this long; a message warns a minute before.",
         access: "OK to change. Paired devices need no code next time.",
+        mode: airplayMode() === "ap1" && CLASSIC_AVAILABLE
+            ? "The main entry supports video and mirroring. For Mac Music, use Hybrid or the separate music speaker."
+            : "OK to change. Hybrid prefers AirPlay 2 and accepts AirPlay 1.",
+        classic: classicRestriction() || "Adds a second entry ending in “Music” for audio only. Anyone on your network can play to it. Changing this restarts AirPlay.",
+        mirror: mirrorHint(),
+        player: MIRROR_PLAYERS[mirrorPlayerIndex()].hint + " Applies on the next connection.",
+        hls: nativeHls() ? "Opens the next direct playlist on the TV. Some tracks and HEVC streams may need Auto."
+            : "Checks direct playlists for HEVC and alternate tracks.",
+        audio: AUDIO_BACKENDS[audioBackendIndex()].hint + (airplayMode() === "ap1"
+            ? " Choose AirPlay 2 or Hybrid to use it." : " Applies to the next session."),
+        uhd: "Auto selects up to 4K30. WebM trial requests original VP9 from compatible Perch versions. Off uses H.264.",
+        perchFallback: "Off stops playback if your selected track cannot play. On shows the replacement quality. Auto still chooses a compatible track.",
+        perch60: "Experimental. Press OK to allow up to 60 fps on the next video. Turn off if playback stutters.",
         password: "Letters and digits. OK to type it, OK again to save.",
         forget: "Every device will need a code (or the password) again."
     };
+    if (rows[menuSel].locked) hints[rows[menuSel].id] = "Set in rpiplay.conf on the TV. The app cannot override this setting.";
     html += '<div class="hint">' + (menuNote || hints[rows[menuSel].id] || "") + "</div>";
     el.innerHTML = html;
     var pw = document.getElementById("pw");
@@ -299,6 +599,9 @@ function savePassword() {
 function menuActivate() {
     var row = menuRows()[menuSel];
     menuNote = "";
+    if (row.locked) return renderMenu();
+    if (row.disabled) return renderMenu();
+    if (row.id.indexOf("home") === 0) return homeAction(row.id);
     if (row.id === "screen") {
         screenOff();
     } else if (row.id === "access") {
@@ -312,6 +615,49 @@ function menuActivate() {
         var m = IDLE[(IDLE.indexOf(airplayIdleOff()) + 1) % IDLE.length];
         saveSetting("airplayIdleOff", String(m));
         applyAccess();
+    } else if (row.id === "mode") {
+        var cur = airplayMode(), mi = 0;
+        while (mi < MODES.length && MODES[mi].id !== cur) mi++;
+        saveSetting("airplayMode", MODES[(mi + 1) % MODES.length].id);
+        applyAccess();
+    } else if (row.id === "classic") {
+        var enableClassic = !classicMusic();
+        saveSetting("classicMusic", enableClassic ? "on" : "off");
+        if (classicMusic() !== enableClassic) menuNote = "The music speaker setting could not be saved.";
+        else {
+            menuNote = enableClassic ? "Select the TV name ending in “Music” in Apple Music. Use the main TV entry for video."
+                                     : "The extra music speaker is off. The main TV entry stays available.";
+            applyAccess();
+        }
+    } else if (row.id === "mirror") {
+        var next = (mirrorChoice() + 1) % MIRROR_QUALITY.length;
+        saveSetting("mirrorQuality", MIRROR_QUALITY[next].id);
+        if (mirrorChoice() !== next) menuNote = "The mirroring setting could not be saved.";
+        else applyAccess();
+    } else if (row.id === "player") {
+        var nextPlayer = (mirrorPlayerIndex() + 1) % MIRROR_PLAYERS.length;
+        saveSetting("mirrorPlayer", MIRROR_PLAYERS[nextPlayer].id);
+        if (mirrorPlayerIndex() !== nextPlayer) menuNote = "The player setting could not be saved.";
+    } else if (row.id === "hls") {
+        var nativeNext = !nativeHls();
+        saveSetting("hlsPlayer", nativeNext ? "native" : "auto");
+        if (nativeHls() !== nativeNext) menuNote = "The HLS setting could not be saved.";
+    } else if (row.id === "audio") {
+        var nextAudio = (audioBackendIndex() + 1) % AUDIO_BACKENDS.length;
+        saveSetting("audioBackend", AUDIO_BACKENDS[nextAudio].id);
+        if (audioBackendIndex() !== nextAudio) menuNote = "The audio setting could not be saved.";
+        else applyAccess();
+    } else if (row.id === "uhd") {
+        var mode = perchVP9Mode();
+        saveSetting("perchUHD", mode === "auto" ? "off" : mode === "off" ? "qhd60" : mode === "qhd60" ? "webm" : "auto");
+    } else if (row.id === "perchFallback") {
+        var allow = !perchFallback();
+        saveSetting("perchFallback", allow ? "on" : "off");
+        if (perchFallback() !== allow) menuNote = "The fallback setting could not be saved.";
+    } else if (row.id === "perch60") {
+        var enable60 = !perch60();
+        saveSetting("perch1080p60", enable60 ? "on" : "off");
+        if (perch60() !== enable60) menuNote = "The frame rate setting could not be saved.";
     } else if (row.id === "password") {
         /* no redraw here: it would replace the box we just focused */
         var pw = document.getElementById("pw");
@@ -334,14 +680,93 @@ document.addEventListener("keydown", function (e) {
         if (e.keyCode === 13) { e.preventDefault(); savePassword(); }
         return;
     }
+    if (homeBusy) { e.preventDefault(); return; }
+    if (homeApps && (e.keyCode === 461 || e.keyCode === 27)) {
+        e.preventDefault();
+        return closeHomeMenu("");
+    }
     var n = menuRows().length;
     if (e.keyCode === 38) { menuSel = (menuSel + n - 1) % n; menuNote = ""; renderMenu(); e.preventDefault(); }
     else if (e.keyCode === 40) { menuSel = (menuSel + 1) % n; menuNote = ""; renderMenu(); e.preventDefault(); }
     else if (e.keyCode === 13) { e.preventDefault(); menuActivate(); }
 }, true);
 
+/* The same quality choice over a mirrored picture, where the menu is gone.
+ * OK opens it, OK applies a row, Back closes it. */
+var panelSel = 0, panelNote = "", panelTimer = null;
+function mirroringNow() {
+    var player = document.getElementById("player");
+    return !!(player && player.mirroring && !document.getElementById("notice") && !document.getElementById("menu"));
+}
+function closeMirrorPanel() {
+    var el = document.getElementById("mirrorPanel");
+    if (panelTimer) { clearTimeout(panelTimer); panelTimer = null; }
+    if (el) el.parentNode.removeChild(el);
+}
+function drawMirrorPanel() {
+    var el = document.getElementById("mirrorPanel"), html = "Mirroring quality";
+    if (!el) {
+        el = document.createElement("div");
+        el.id = "mirrorPanel";
+        document.body.appendChild(el);
+    }
+    MIRROR_QUALITY.forEach(function (q, i) {
+        html += '<div class="row' + (i === panelSel ? " sel" : "") + '" data-quality="' + i + '">' + q.label +
+            (i === mirrorChoice() ? "<span>\u2713</span>" : "") + "</div>";
+    });
+    el.innerHTML = html + "<small>" + (panelNote || "OK to use, Back to close. The picture may pause for a few seconds.") + "</small>";
+    if (panelTimer) clearTimeout(panelTimer);
+    panelTimer = setTimeout(closeMirrorPanel, 20000);
+}
+function openMirrorPanel() {
+    panelSel = mirrorChoice();
+    panelNote = "";
+    drawMirrorPanel();
+}
+function chooseMirrorPanel(i) {
+    panelSel = i;
+    panelNote = "";
+    if (i !== mirrorChoice()) {
+        saveSetting("mirrorQuality", MIRROR_QUALITY[i].id);
+        if (i !== mirrorChoice()) panelNote = "The mirroring setting could not be saved.";
+        else {
+            panelNote = "Changing the picture\u2026";
+            callService("start", settingsPayload(), function (r) {
+                if (r && r.returnValue || !document.getElementById("mirrorPanel")) return;
+                panelNote = "The setting could not be sent to AirPlay.";
+                drawMirrorPanel();
+            });
+        }
+    }
+    drawMirrorPanel();
+}
+document.addEventListener("keydown", function (e) {
+    if (!mirroringNow()) return;
+    var k = e.keyCode, n = MIRROR_QUALITY.length;
+    if (!document.getElementById("mirrorPanel")) {
+        if (k !== 13) return;
+        openMirrorPanel();
+    } else if (k === 38 || k === 40) {
+        panelSel = (panelSel + (k === 40 ? 1 : n - 1)) % n;
+        panelNote = "";
+        drawMirrorPanel();
+    } else if (k === 13) chooseMirrorPanel(panelSel);
+    else if (k === 461 || k === 8 || k === 27) closeMirrorPanel();
+    else return;
+    e.preventDefault();
+}, true);
+/* the Magic Remote's OK is a click while its pointer is showing */
+document.addEventListener("click", function (e) {
+    if (!mirroringNow()) return;
+    e.preventDefault();
+    if (!document.getElementById("mirrorPanel")) return openMirrorPanel();
+    var row = e.target && e.target.getAttribute && e.target.getAttribute("data-quality");
+    if (row !== null && row !== undefined && row !== false) chooseMirrorPanel(Number(row));
+}, true);
+
 function settingsPayload() {
-    return { name: airplayName(), access: airplayAccess(), password: airplayPassword(), idleOff: airplayIdleOff() };
+    return { name: airplayName(), access: airplayAccess(), password: airplayPassword(), idleOff: airplayIdleOff(), mode: airplayMode(), mirrorQuality: MIRROR_QUALITY[mirrorChoice()].id,
+             audioBackend: AUDIO_BACKENDS[audioBackendIndex()].id, classicMusic: classicMusic() };
 }
 
 function airplayName() {
@@ -358,7 +783,10 @@ function showStatus(r) {
         document.body.style.background = "#000";
     }
     var line, more = "Start Screen Mirroring on an iPhone, iPad or Mac.";
-    if (!r || !r.returnValue) {
+    if (r && r.waitingForRoot) {
+        line = "AirPlay is starting…";
+        more = "Waiting for the root receiver. This can take up to two minutes after power on.";
+    } else if (!r || !r.returnValue) {
         line = "AirPlay could not be started";
         more = r && r.errorText ? r.errorText : "The app's service did not answer.";
     } else if (r.mode === "root") {
@@ -369,20 +797,51 @@ function showStatus(r) {
     } else {
         line = "AirPlay is starting\u2026";
     }
+    rootPolicy = (r && r.mode === "root" && r.rootPolicy) || {};
+    hasHomeKit = !!(r && r.homekit);
+    homeApps = null;
     serviceMode = r && r.returnValue ? r.mode : null;
     el.innerHTML = line + "<small>" + more + "</small>" + (r && r.returnValue ? '<div id="menu"></div>' : "");
     renderMenu();
 }
 
+// The launcher can open before the boot supervisor has started RPiPlay.
+var startupTimer = null, startupGeneration = 0;
+function cancelStartup() {
+    startupGeneration++;
+    if (startupTimer !== null) clearTimeout(startupTimer);
+    startupTimer = null;
+}
+
 function startAirplay(manual) {
-    callService("start", settingsPayload(), function (r) {
-        if (manual) showStatus(r);
-    });
+    cancelStartup();
+    var generation = startupGeneration, retries = 60;
+    function attempt() {
+        startupTimer = null;
+        if (generation !== startupGeneration) return;
+        callService("start", settingsPayload(), function (r) {
+            if (generation !== startupGeneration || !manual) return;
+            if (r && !r.returnValue && r.errorText === "RPiPlay Beta requires root.") {
+                if (retries === 60) showStatus({waitingForRoot:true});
+                if (retries-- > 0) {
+                    startupTimer = setTimeout(attempt, 2000);
+                    return;
+                }
+                r = {errorText:"Root receiver did not start. Check the Homebrew Channel boot service and reopen the app."};
+            }
+            showStatus(r);
+        });
+    }
+    attempt();
+}
+
+function validMusicToken(token) {
+    return typeof token === "string" && /^[a-f0-9]{32}$/.test(token);
 }
 
 function launchedForStream() {
     var p = launchParams();
-    return !!(p.udpPort || p.testFile);
+    return !!(p.udpPort || p.testFile || p.contentTarget || p.photoToken || validMusicToken(p.musicToken));
 }
 
 function launchParams() {
@@ -471,8 +930,578 @@ document.addEventListener("keydown", function (e) {
     }
 }, true);
 
+/* Audio plays in the native receiver. The sender owns playback state. */
+function showMusic(token) {
+    var frame = document.createElement("div");
+    frame.id = "player";
+    frame.className = "music";
+    document.body.appendChild(frame);
+    function part(parent, name) {
+        var el = document.createElement("div");
+        el.className = name;
+        parent.appendChild(el);
+        return el;
+    }
+    var details = part(frame, "details"), state = part(details, "state");
+    part(details, "source").textContent = "AirPlay";
+    var title = part(details, "title"), artist = part(details, "artist"), album = part(details, "album");
+    var timeline = part(frame, "timeline"), rail = document.createElement("canvas");
+    rail.className = "rail";
+    rail.width = 1600;
+    rail.height = 10;
+    timeline.appendChild(rail);
+    var brush = rail.getContext("2d");
+    function drawProgress(width) {
+        brush.fillStyle = "#43576b";
+        brush.fillRect(0, 0, rail.width, rail.height);
+        brush.fillStyle = "#87e2d5";
+        brush.fillRect(0, 0, width, rail.height);
+    }
+    var duration = part(timeline, "duration"), elapsed = part(timeline, "elapsed");
+    var base = "http://127.0.0.1:" + EVENT_PORT + "/music/" + token;
+    var controls = part(frame, "controls"), enabled = false, pressed = 0;
+    var feedback = part(frame, "feedback"), playingNow = false, hasStatus = false, systemClock = false;
+    var scan = "", scanning = false, lastScan = 0, holdTimer = null, endTimer = null;
+    var lastOK = -1000, message = "", messageUntil = 0;
+    var commands = [], sending = false;
+    function button(label, code) {
+        var el = document.createElement("button");
+        el.textContent = label;
+        el.musicKey = code;
+        el.tabIndex = -1;
+        controls.appendChild(el);
+        return el;
+    }
+    button("↑ Previous", 38);
+    button("← Rewind", 37);
+    var primary = button("OK  Play", 13);
+    primary.className = "primary";
+    button("Forward →", 39);
+    button("Next ↓", 40);
+    function hint() {
+        controls.style.display = enabled ? "" : "none";
+        primary.textContent = systemClock ? "OK  Play / Pause" : playingNow ? "OK  Pause" : "OK  Play";
+        feedback.textContent = !enabled ? (hasStatus ? "Control playback on the sending device." : "") :
+            Date.now() < messageUntil ? message :
+            "Tap left or right to skip 10 seconds. Hold to keep going.";
+    }
+    function notify(text, ms) {
+        message = text;
+        messageUntil = Date.now() + ms;
+        hint();
+    }
+    // Serialize quick taps and begin/end pairs, even on separate HTTP connections.
+    function dispatch() {
+        if (sending || !commands.length) return;
+        sending = true;
+        var xhr = new XMLHttpRequest();
+        xhr.open("POST", base + "/control/" + commands.shift(), true);
+        xhr.timeout = 1000;
+        xhr.onloadend = function () {
+            var queued = false;
+            try { queued = xhr.status === 200 && JSON.parse(xhr.responseText).queued === true; } catch (e) {}
+            if (!queued && !stopped) notify("Control unavailable. Use the sending device.", 2500);
+            sending = false;
+            dispatch();
+        };
+        xhr.send();
+    }
+    function command(name) {
+        if (commands.length >= 5) {
+            notify("Waiting for the sending device.", 1500);
+            return;
+        }
+        commands.push(name);
+        dispatch();
+    }
+    function release() {
+        clearTimeout(endTimer);
+        clearTimeout(holdTimer);
+        endTimer = holdTimer = null;
+        if (scanning) command(scan + "-end");
+        pressed = 0;
+        scan = "";
+        scanning = false;
+    }
+    function available() {
+        return enabled && !stopped && !document.hidden && !document.getElementById("notice");
+    }
+    function press(k) {
+        var now = Date.now(), ok = k === 13 || k === 10252;
+        var action = ok ? (systemClock ? "toggle" : playingNow ? "pause" : "play") :
+            {415:"play", 19:"pause", 38:"previous", 40:"next", 176:"next", 177:"previous"}[k];
+        var direction = k === 412 || k === 37 ? "rewind" : k === 417 || k === 39 ? "forward" : "";
+        if (!action && !direction) return false;
+        if (action) {
+            // The wheel can produce both a keyboard event and a pointer click.
+            if (pressed === k || (ok && now - lastOK < 500)) return true;
+            if (ok) lastOK = now;
+            release();
+            pressed = k;
+            command(action);
+            notify({play:"Play requested", pause:"Pause requested", toggle:"Play / pause requested",
+                    previous:"Previous track requested", next:"Next track requested"}[action], 1000);
+        } else {
+            // A tap skips ten seconds when it is let go. Holding scans, and
+            // repeats renew the server's bounded scan.
+            if (scan !== direction) {
+                lift(pressed);
+                release();
+                scan = direction;
+                holdTimer = setTimeout(function () {
+                    holdTimer = null;
+                    scanning = true;
+                    keepScanning(Date.now());
+                }, 400);
+            } else if (scanning && now - lastScan >= 300) keepScanning(now);
+            pressed = k;
+            clearTimeout(endTimer);
+            endTimer = setTimeout(release, 700);
+        }
+        return true;
+    }
+    function keepScanning(now) {
+        command(scan);
+        lastScan = now;
+        notify(scan === "rewind" ? "Rewind requested" : "Fast-forward requested", 900);
+    }
+    function lift(k) {
+        if (!pressed || pressed !== k) return;
+        if (scan && !scanning) {
+            var back = scan === "rewind";
+            command(back ? "skip-back" : "skip-forward");
+            notify(back ? "Back 10 seconds" : "Forward 10 seconds", 1000);
+        }
+        release();
+    }
+    function keyDown(e) {
+        if (available() && press(e.keyCode)) e.preventDefault();
+    }
+    function keyUp(e) {
+        if (!pressed || pressed !== e.keyCode) return;
+        e.preventDefault();
+        lift(e.keyCode);
+    }
+    // On LG the wheel is a click instead of Enter when the pointer is visible.
+    frame.onclick = function (e) {
+        if (!available()) return;
+        e.preventDefault();
+        var k = e.target.musicKey || 13;
+        if (press(k)) lift(k);
+    };
+    function visibility() { if (document.hidden) release(); }
+    document.addEventListener("keydown", keyDown, true);
+    document.addEventListener("keyup", keyUp, true);
+    document.addEventListener("visibilitychange", visibility);
+    var artwork = null, pending = null, artworkVersion = 0, missing = 0;
+    var trackKey = "";
+    // Newer browsers can keep the display awake even without the TV power
+    // service. Request once per visible playback interval, including on resume.
+    var wakeRequest = null;
+    function updateWakeLock(playing) {
+        if (!playing || document.hidden) {
+            // A pending grant must also be released if playback has ended.
+            if (wakeRequest) wakeRequest.then(function (lock) {
+                return lock.release();
+            }).catch(function () {});
+            wakeRequest = null;
+        } else if (!wakeRequest && typeof navigator !== "undefined" && navigator.wakeLock) {
+            var request = wakeRequest = navigator.wakeLock.request("screen");
+            request.then(function (lock) {
+                lock.addEventListener("release", function () {
+                    if (request === wakeRequest) wakeRequest = null;
+                });
+            }).catch(function () {}); // Don't retry a denied request every poll.
+        }
+    }
+    function clearArtwork() {
+        if (pending) pending.onload = pending.onerror = null;
+        if (artwork && artwork.parentNode) frame.removeChild(artwork);
+        artwork = pending = null;
+        artworkVersion = missing = 0;
+        frame.className = "music";
+    }
+    function updateArtwork(version, key) {
+        if (trackKey !== key) {
+            clearArtwork();
+            trackKey = key;
+        }
+        if (typeof version !== "number" || !(version > 0 && version <= 4294967295) ||
+            Math.floor(version) !== version) {
+            // A seek can clear artwork briefly. Allow two missing polls on
+            // the same song, but never carry a cover across track changes.
+            if (!artwork || ++missing >= 3) clearArtwork();
+            return;
+        }
+        missing = 0;
+        if (version === artworkVersion) return;
+        if (pending) pending.onload = pending.onerror = null;
+        artworkVersion = version;
+        var img = pending = new Image();
+        img.className = "artwork";
+        img.alt = "";
+        img.onload = function () {
+            if (stopped || !frame.parentNode || pending !== img) return;
+            img.onload = img.onerror = null;
+            pending = null;
+            frame.appendChild(img);
+            if (artwork) frame.removeChild(artwork);
+            artwork = img;
+            frame.className = "music has-art";
+        };
+        img.onerror = function () {
+            if (pending !== img) return;
+            img.onload = img.onerror = null;
+            pending = null;
+        };
+        img.src = base + "/art/" + version;
+    }
+
+    function text(value) {
+        return typeof value === "string" ? value.trim() : "";
+    }
+    function millis(value) {
+        return typeof value === "number" && isFinite(value) && value >= 0 ? value : null;
+    }
+    function clock(ms) {
+        var seconds = Math.floor(ms / 1000), minutes = Math.floor(seconds / 60);
+        function two(n) { return (n < 10 ? "0" : "") + n; }
+        return (minutes >= 60 ? Math.floor(minutes / 60) + ":" + two(minutes % 60) : minutes) +
+               ":" + two(seconds % 60);
+    }
+    var lastPosition = null, lastWidth = null;
+    function render(data) {
+        enabled = data.controls === true;
+        hasStatus = typeof data.playing !== "undefined";
+        playingNow = data.playing === true || data.playing === 1;
+        // A system stream can carry silence forever while its player is paused.
+        // With no track or position the output clock cannot choose play vs pause.
+        systemClock = !!data.estimated && !text(data.title) && !text(data.artist) && !data.durationMs;
+        if (!enabled) release();
+        hint();
+        var key = JSON.stringify([text(data.title), text(data.artist)]);
+        if (key !== trackKey) lastPosition = null;
+        updateArtwork(data.artworkVersion, key);
+        title.textContent = text(data.title) || "AirPlay audio";
+        artist.textContent = text(data.artist);
+        album.textContent = text(data.album);
+        var playing = playingNow;
+        updateWakeLock(playing);
+        state.textContent = systemClock ? "System audio" :
+                            data.playing === false || data.playing === 0 ? "Paused" :
+                            playing ? "Now playing" : "";
+        var end = millis(data.durationMs), pos = millis(data.positionMs);
+        // A sender flush can replace the actual position with a frame
+        // count. Hold the paused clock until an explicit seek or resume.
+        var paused = data.playing === false || data.playing === 0;
+        if (paused && data.estimated && lastPosition !== null) pos = lastPosition;
+        if (end && pos !== null) pos = Math.min(pos, end);
+        lastPosition = pos;
+        timeline.style.display = pos !== null || end ? "" : "none";
+        rail.style.display = end && pos !== null ? "" : "none";
+        var width = end && pos !== null ? Math.round(rail.width * (pos / end)) : null;
+        if (width !== null && width !== lastWidth) drawProgress(width);
+        lastWidth = width;
+        var total = end ? clock(end) : "";
+        var current = pos !== null ? (data.estimated && !paused ? "~ " : "") + clock(pos) : "";
+        if (duration.textContent !== total) duration.textContent = total;
+        if (elapsed.textContent !== current) elapsed.textContent = current;
+    }
+
+    var request = null, timer = null, stopped = false, failures = 0;
+    function poll() {
+        if (stopped || !frame.parentNode) return;
+        if (document.hidden) {
+            updateWakeLock(false);
+            timer = setTimeout(poll, 500);
+            return;
+        }
+        var xhr = request = new XMLHttpRequest();
+        xhr.open("GET", base, true);
+        xhr.timeout = 2000;
+        xhr.onloadend = function () {
+            if (stopped || !frame.parentNode || request !== xhr) return;
+            request = null;
+            var data;
+            try { if (xhr.status === 200) data = JSON.parse(xhr.responseText); } catch (e) {}
+            if (data && typeof data === "object" && !Array.isArray(data)) {
+                failures = 0;
+                render(data);
+            } else if (++failures === 3) {
+                render({});
+                state.textContent = "Reconnecting";
+            }
+            timer = setTimeout(poll, 500);
+        };
+        xhr.send();
+    }
+    frame.stopMusic = function () {
+        stopped = true;
+        frame.onclick = null;
+        document.removeEventListener("keydown", keyDown, true);
+        document.removeEventListener("keyup", keyUp, true);
+        document.removeEventListener("visibilitychange", visibility);
+        commands.length = 0;
+        release();
+        updateWakeLock(false);
+        clearArtwork();
+        clearTimeout(timer);
+        if (request) request.abort();
+    };
+    render({});
+    poll();
+}
+
+// Keep the previous photo visible until the replacement has decoded.
+function showPhotos(token) {
+    var frame = document.createElement("div"), shown = 0;
+    frame.id = "player";
+    frame.style.cssText = "position:absolute;top:0;left:0;width:100%;height:100%;background:black;";
+    document.body.appendChild(frame);
+    var base = "http://127.0.0.1:" + EVENT_PORT + "/photo/" + token + "/";
+    function again() {
+        if (frame.parentNode) setTimeout(poll, 250);
+    }
+    function poll() {
+        if (!frame.parentNode) return;
+        var req = new XMLHttpRequest();
+        req.open("GET", base + "0?" + (eventSeq++), true);
+        req.timeout = 2000;
+        req.onloadend = function () {
+            if (!frame.parentNode) return;
+            var fields = req.responseText.split(" "), id = Number(fields[0]);
+            var orientation = Number(fields[1]) || 1;
+            if (req.status !== 200 || !id || id === shown) return again();
+            var img = new Image();
+            img.onload = function () {
+                if (!frame.parentNode) return;
+                var w = img.naturalWidth, h = img.naturalHeight;
+                // EXIF 5–8 exchange the axes. Fit the rotated rectangle first.
+                var swap = orientation >= 5, width = swap ? h : w, height = swap ? w : h;
+                var scale = Math.min(frame.clientWidth / width, frame.clientHeight / height);
+                var matrices = [null, "1,0,0,1", "-1,0,0,1", "-1,0,0,-1", "1,0,0,-1",
+                                "0,1,1,0", "0,1,-1,0", "0,-1,-1,0", "0,-1,1,0"];
+                img.style.webkitTransform = img.style.transform =
+                    "matrix(" + matrices[orientation] + ",0,0)";
+                img.width = Math.round(w * scale);
+                img.height = Math.round(h * scale);
+                img.style.position = "absolute";
+                img.style.left = Math.round((frame.clientWidth - img.width) / 2) + "px";
+                img.style.top = Math.round((frame.clientHeight - img.height) / 2) + "px";
+                if (frame.firstChild) frame.removeChild(frame.firstChild);
+                frame.appendChild(img);
+                shown = id;
+                var bounds = img.getBoundingClientRect();
+                report("photo " + id + " " + width + "x" + height + " fit " +
+                    Math.round(bounds.width) + "x" + Math.round(bounds.height) + " in " +
+                    frame.clientWidth + "x" + frame.clientHeight + " orientation " + orientation +
+                    " " + getComputedStyle(img).webkitTransform);
+                again();
+            };
+            img.onerror = function () { report("photo load failed"); again(); };
+            img.src = base + id;
+        };
+        req.send();
+    }
+    poll();
+}
+
+// Plain-text WebVTT. The stream helper supplies a bounded segment and the
+// corresponding playlist interval. Never render cue text as HTML.
+function parseCues(body) {
+    function seconds(t) {
+        return t.split(":").reduce(function(n,x){ return n * 60 + Number(x); },0);
+    }
+    var cues = [];
+    body.replace(/\r/g,"").split(/\n\s*\n/).forEach(function(block) {
+        var m = /^(?:[^\n]*\n)?([\d:.]+)\s+-->\s+([\d:.]+)[^\n]*\n([\s\S]+)/.exec(block);
+        if (!m) return;
+        var a = seconds(m[1]), b = seconds(m[2]);
+        if (!(a >= 0 && b > a)) return;
+        cues.push({start:a, end:b, text:m[3].trim().replace(/<[^>]*>/g,"").replace(/&lt;/g,"<")
+            .replace(/&gt;/g,">").replace(/&amp;/g,"&").slice(0,1024)});
+    });
+    return cues;
+}
+
+// Index of the track the sender chose, by name, then language, then its first part.
+function findTrack(names, langs, want) {
+    var i, short = function(s){ return String(s || "").toLowerCase().split("-")[0]; };
+    if (!want) return -1;
+    for (i = 0; i < names.length; i++) if (want.name && names[i] === want.name &&
+        (!want.lang || !langs[i] || short(langs[i]) === short(want.lang))) return i;
+    for (i = 0; i < names.length; i++) if (want.lang && langs[i] &&
+        langs[i].toLowerCase() === want.lang.toLowerCase()) return i;
+    for (i = 0; i < names.length; i++) if (want.lang && langs[i] && short(langs[i]) === short(want.lang)) return i;
+    return -1;
+}
+
+// The receiver passes this on when the sender asks which tracks are playing.
+function tellTracks(local, audio, audioLang, sub, subLang, audioId, subId) {
+    var token = /\/([a-f0-9]{32})\/$/.exec(local), e = encodeURIComponent;
+    // The receiver keeps 64 bytes. Half of a surrogate pair would make e() throw.
+    function name(s) {
+        s = String(s || "").slice(0,64).replace(/[\ud800-\udfff]/g,"");
+        while (unescape(e(s)).length > 64) s = s.slice(0,-1);
+        return e(s);
+    }
+    if (token) new Image().src = "http://127.0.0.1:" + EVENT_PORT + "/tracks/" + token[1] + "?audio=" + name(audio) +
+        "&al=" + e(String(audioLang || "").slice(0,23)) + "&sub=" + name(sub) +
+        "&sl=" + e(String(subLang || "").slice(0,23)) +
+        "&ai=" + (audioId >= 0 ? audioId : "") + "&si=" + (subId >= 0 ? subId : "");
+}
+
+function attachHlsTracks(video, local, plan, switchAudio, first) {
+    var audio = first || 0, sub = plan.subtitle, block, pending, retry = 0, lead = 0, hide, announced = false;
+    var caption = document.createElement("div"), notice = document.createElement("div");
+    function overlay(el, pos) {
+        el.style.cssText = "position:absolute;z-index:8;left:50%;-webkit-transform:translateX(-50%);" +
+            "max-width:86%;white-space:pre-line;text-align:center;background:rgba(0,0,0,.78);" +
+            "color:white;font:38px sans-serif;padding:6px 16px;display:none;" + pos;
+        document.body.appendChild(el);
+    }
+    overlay(caption,"bottom:8%");
+    overlay(notice,"top:6%");
+    function show(msg) {
+        notice.textContent = msg;
+        notice.style.display = "block";
+        clearTimeout(hide);
+        hide = setTimeout(function(){ notice.style.display = "none"; },3200);
+    }
+    function update() {
+        var now = Math.max(0, video.currentTime - lead);     // the picture's time
+        if (sub < 0 || !video.parentNode || video.ended || video.seeking || !isFinite(now)) {
+            caption.style.display = "none";
+            return;
+        }
+        if (block && now >= block.start && now < block.end) {
+            var text = "";
+            block.cues.forEach(function(c) {
+                if (now >= c.start && now < c.end) text += (text ? "\n" : "") + c.text;
+            });
+            caption.textContent = text;
+            caption.style.display = text ? "block" : "none";
+            if (text && !announced) {
+                report("HLS caption visible track=" + sub + " ms=" + Math.round(now*1000));
+                announced = true;
+            }
+            return;
+        }
+        caption.style.display = "none";
+        if (pending || Date.now() < retry) return;
+        var req = pending = new XMLHttpRequest();
+        req.open("GET",local+"sub"+sub+"/"+Math.floor(now*1000),true);
+        req.timeout = 6000;
+        req.onloadend = function(){
+            if (pending !== req || !video.parentNode) return;
+            pending = null;
+            retry = Date.now()+1000;
+            if (req.status !== 200) return;
+            try {
+                block = JSON.parse(req.responseText);
+                lead = Number(block.lead) || 0;
+                block.cues = parseCues(block.text);
+                update();
+            } catch(e) { block = null; }
+        };
+        req.send();
+    }
+    function tell() {
+        tellTracks(local, plan.audio[audio], (plan.audioLangs || [])[audio],
+            sub < 0 ? "" : plan.subs[sub], sub < 0 ? "" : (plan.subLangs || [])[sub],
+            (plan.audioIds || [])[audio], (plan.subIds || [])[sub]);
+    }
+    function useSubtitles(index) {
+        sub = index;
+        tell();
+        block = pending = null;
+        retry = 0;
+        announced = false;
+        update();
+    }
+    // The sender's own choice. A track we do not have changes nothing.
+    video.selectTracks = function(want) {
+        var a = findTrack(plan.audio, plan.audioLangs || [], want.audio);
+        var s = findTrack(plan.subs, plan.subLangs || [], want.sub);
+        if (a >= 0 && a !== audio) {
+            audio = a;
+            switchAudio(a);
+            tell();
+        }
+        if (want.sub === null) s = -1;
+        else if (s < 0) return;
+        if (s !== sub) useSubtitles(s);
+    };
+    function key(e) {
+        if (!video.parentNode || e.repeat) return;
+        if (e.keyCode === 404 && plan.audio.length>1) {
+            audio = (audio+1)%plan.audio.length;
+            switchAudio(audio);
+            tell();
+            show("Audio · "+plan.audio[audio]);
+        } else if (e.keyCode === 405 && plan.subs.length) {
+            useSubtitles(sub+1 >= plan.subs.length ? -1 : sub+1);
+            show("Subtitles · "+(sub<0 ? "Off" : plan.subs[sub]));
+        } else return;
+        e.preventDefault();
+    }
+    document.addEventListener("keydown",key,true);
+    ["timeupdate","seeking","seeked","ended","loadedmetadata"].forEach(function(name){
+        video.addEventListener(name,update);
+    });
+    video.removeTracks = function(){
+        document.removeEventListener("keydown",key,true);
+        clearTimeout(hide);
+        pending = null;
+        document.body.removeChild(caption);
+        document.body.removeChild(notice);
+    };
+    var options = [];
+    if (plan.audio.length>1) options.push("Green · Audio");
+    if (plan.subs.length) options.push("Yellow · Subtitles");
+    if (options.length) show(options.join("     "));
+    tell();
+}
+
+function mirrorSource(source, p) {
+    var player = MIRROR_PLAYERS[mirrorPlayerIndex()];
+    var option = {
+        mediaTransportType: "MIRACAST",
+        option: {
+            transmission: {
+                miracastInfo: {
+                    udpPort: p.udpPort,
+                    video: {
+                        codec: p.mirrorCodec === "H265" ? "H265" : "H264",
+                        width: p.width,
+                        height: p.height,
+                        framerate: p.framerate,
+                        displayQueueSize: player.queue || (p.lowLatency ? 1 : 9)
+                    }
+                }
+            }
+        }
+    };
+    if (p.audioCodec !== "none") {
+        option.option.transmission.miracastInfo.audio = {
+            codec: p.audioCodec,
+            frequency: p.audioRate,
+            channels: p.audioChannels,
+            bitWidth: 16
+        };
+    }
+
+    source.src = "miracast://miracast";
+    source.type = "video/mp4; mediaOption=" + escape(JSON.stringify(option));
+}
+
 function startPlayer() {
     var lp = launchParams();
+    var previousQuality = document.getElementById("perchQuality");
+    if (previousQuality && previousQuality.parentNode) previousQuality.parentNode.removeChild(previousQuality);
+    /* a new receiver tidying up: the settings, and not a picture, may stay */
+    if (lp.stale && document.getElementById("status")) return hidePin();
+    if (lp.notice === "restart" || lp.close || launchedForStream()) cancelStartup();
     if (lp.notice === "restart") {
         showNotice(lp.rooted);
         return;
@@ -481,11 +1510,18 @@ function startPlayer() {
         showPin(lp.pin);
         return;
     }
+    /* it stays open while a quality change restarts the picture */
+    if (lp.close || !lp.udpPort || lp.testFile || lp.contentTarget || lp.photoToken || lp.musicToken) closeMirrorPanel();
+    var music = document.getElementById("player");
+    if (music && music.stopMusic) {
+        music.stopMusic();
+        music.parentNode.removeChild(music);
+    }
     /* Without root RPiPlay cannot close this app (closeByAppId is private),
      * so at the end of a session it relaunches it with "close". */
     if (launchParams().close) {
         var old = document.getElementById("player");
-        if (old) old.pause();
+        if (old && old.pause) old.pause();
         window.close();
         return;
     }
@@ -502,53 +1538,387 @@ function startPlayer() {
     var p = readParams();
     var old = document.getElementById("player");
     if (old) {
-        old.pause();
+        if (old.pause) old.pause();
+        if (old.removeTracks) old.removeTracks();
+        if (old.cancelPreroll) old.cancelPreroll();
         old.parentNode.removeChild(old);
     }
 
-    var option = {
-        mediaTransportType: "MIRACAST",
-        option: {
-            transmission: {
-                miracastInfo: {
-                    udpPort: p.udpPort,
-                    video: {
-                        codec: "H264",
-                        width: p.width,
-                        height: p.height,
-                        framerate: p.framerate,
-                        displayQueueSize: p.lowLatency ? 1 : 9
-                    }
-                }
-            }
-        }
-    };
-    if (p.audioCodec !== "none") {
-        option.option.transmission.miracastInfo.audio = {
-            codec: p.audioCodec,
-            frequency: p.audioRate,
-            channels: p.audioChannels,
-            bitWidth: 16
-        };
+    if (validMusicToken(lp.musicToken)) {
+        showMusic(lp.musicToken);
+        return;
     }
-
+    if (/^[a-f0-9]{32}$/.test(lp.photoToken)) {
+        showPhotos(lp.photoToken);
+        return;
+    }
     var video = document.createElement("video");
     video.id = "player";
-    video.loop = !!p.testFile;
-    var source = document.createElement("source");
-    if (p.testFile) {
-        /* Debug: plain file playback, e.g. {"testFile":"file:///path/clip.mp4"} */
-        source.src = p.testFile;
-        source.type = "video/mp4";
-    } else {
-        source.src = "miracast://miracast";
-        source.type = "video/mp4; mediaOption=" + escape(JSON.stringify(option));
+    var requestedPlay = true, preroll = null, adaptive = false, switchTime = null, wanted = null, choice = 0;
+    function seekDirect(seconds, reloadingAudio) {
+        var target = Math.min(seconds, video.duration);
+        if (adaptive) {
+            cancelPreroll();
+            beginPreroll(target);
+            preroll.reloadingAudio = reloadingAudio;
+        }
+        video.currentTime = target;
+        if (adaptive) checkPreroll();
     }
-    video.appendChild(source);
+    // Progressive WebM has no byte ranges. Decode from the sync frame
+    // even for a paused seek, but expose only the requested position.
+    function mayPlay() { return requestedPlay || !!preroll; }
+    // Where playback is or is about to be. The clock reads zero while a
+    // different audio track loads.
+    function place() {
+        return preroll ? preroll.target : switchTime !== null ? switchTime : video.currentTime || 0;
+    }
+    function cancelPreroll() {
+        if (!preroll) return;
+        clearTimeout(preroll.timer);
+        document.body.removeChild(preroll.cover);
+        video.muted = preroll.muted;
+        preroll = null;
+    }
+    video.cancelPreroll = cancelPreroll;
+    function beginPreroll(target) {
+        var cover = document.createElement("div");
+        cover.id = "seekCover";
+        cover.textContent = "Seeking…";
+        document.body.appendChild(cover);
+        preroll = {target: target, muted: video.muted, cover: cover, started: Date.now()};
+        video.muted = true;
+    }
+    // LG transiently reports the requested timestamp while it buffers,
+    // then jumps back to the segment boundary when decoding actually starts.
+    video.addEventListener("playing", function () {
+        if (adaptive && preroll && !video.seeking) preroll.running = true;
+    });
+    video.addEventListener("waiting", function () {
+        if (adaptive && preroll) preroll.running = false;
+    });
+    function checkPreroll() {
+        if (!preroll) return;
+        clearTimeout(preroll.timer);
+        if (adaptive && Date.now()-preroll.started > 18000) {
+            report("HLS seek timeout");
+            cancelPreroll();
+            enforcePause();
+            return;
+        }
+        var settled = !adaptive || preroll.running ||
+            (video.readyState >= 3 && video.currentTime > preroll.target + 0.04);
+        // A replacement audio source can fire playing at the requested
+        // position before it actually starts at the previous TS boundary.
+        if (preroll.reloadingAudio) {
+            if (video.currentTime < preroll.target - 0.04) preroll.sawEarlier = true;
+            settled = settled && (preroll.sawEarlier || video.currentTime > preroll.target);
+        }
+        if (video.ended || (settled && !video.seeking && video.currentTime >= preroll.target)) {
+            if (!requestedPlay) video.pause();
+            report((adaptive ? "HLS" : "Perch") + " seek target=" + preroll.target.toFixed(3) +
+                " landed=" + video.currentTime.toFixed(3) + " elapsedMs=" + (Date.now()-preroll.started));
+            cancelPreroll();
+            return;
+        }
+        preroll.timer = setTimeout(checkPreroll, 33);
+    }
+    // webOS can restart the native HLS pipeline after the initial seek.
+    // Keep a pause latched even between control polls.
+    function enforcePause() {
+        if (!mayPlay() && !video.paused) video.pause();
+    }
+    video.addEventListener("play", enforcePause);
+    video.addEventListener("playing", enforcePause);
+    video.loop = !!p.loop;
+    var source = document.createElement("source");
+    var playUrl = p.contentTarget || p.testFile;
+    if (playUrl) {
+        /* /play or DIAL contentTarget: play it directly. This is the path
+         * used by macOS QuickTime/Safari AirPlay video and the LG receiver's
+         * own AirPlay app. */
+        source.src = playUrl;
+        var stateUrl, perchBase, hlsDuration = 0, vp9 = false, offset = 0, appliedSeek = 0;
+        var resumeAt = null, changing = false, lastMotion = 0, lastTime = 0, expectedDuration = 0;
+        var streamID = 0, normalFrom = 0;
+        var qualityStopped = false, qualityPlan = null, qualityBanner = null;
+        function showQuality(text, blocked) {
+            if (!video.parentNode) return;
+            if (qualityBanner && qualityBanner.parentNode) qualityBanner.parentNode.removeChild(qualityBanner);
+            var el = qualityBanner = document.createElement("div");
+            el.id = "perchQuality";
+            el.className = blocked ? "blocked" : "";
+            el.textContent = text;
+            document.body.appendChild(el);
+            if (!blocked) setTimeout(function () {
+                if (el.parentNode) el.parentNode.removeChild(el);
+            }, 8000);
+        }
+        function stopQuality(plan) {
+            if (qualityStopped || !video.parentNode) return;
+            qualityStopped = true;
+            requestedPlay = changing = false;
+            video.pause();
+            cancelPreroll();
+            var label = plan && plan.requested || "Perch";
+            showQuality(label + " unavailable\n" +
+                (plan && plan.reason || "The selected track could not play.") +
+                "\nChoose another quality or Auto in Perch.", true);
+            report("Perch quality unavailable");
+        }
+        function displaySubstitution() {
+            if (!qualityPlan || !qualityPlan.substituted || qualityStopped || preroll ||
+                !video.videoWidth || !video.videoHeight || video.paused || video.readyState < 2) return;
+            var plan = qualityPlan;
+            qualityPlan = null;
+            showQuality((plan.requested || "Selected track") + " unavailable\nPlaying " +
+                plan.quality + " (" + video.videoWidth + " × " + video.videoHeight + ")", false);
+        }
+        function setPerchSource(plan) {
+            cancelPreroll();
+            if (plan.quality) qualityPlan = plan;
+            vp9 = plan.mode === "vp9";
+            expectedDuration = plan.duration;
+            offset = vp9 ? plan.start : 0;
+            nextSample = 0;
+            lastTime = 0;
+            lastMotion = Date.now();
+            changing = false;
+            if (vp9) {
+                appliedSeek = plan.serial;
+                requestedPlay = !!plan.rate;
+                var gap = Math.min(plan.seek, plan.duration - 0.05) - offset;
+                // The mux halves VP9 timestamps until it has saved cut ms.
+                // Preserve a quarter second at normal cadence before reveal.
+                var settle = 0.25;
+                // A 4K30 source may leave the video behind smooth audio after
+                // double-speed preroll. Keep its original packet cadence.
+                var cut = !plan.normalPreroll && gap >= 0.75 ? Math.min(3000, Math.floor((gap - settle) * 500)) : 0;
+                var path = "movie-" + Math.round(offset*1000) + "-" + (++streamID);
+                if (plan.normalPreroll && gap > 1 / 30)
+                    report("Perch normal cadence leadMs=" + Math.round(gap * 1000));
+                offset += cut / 1000;
+                // A replacement seek must not reveal the accelerated frames.
+                normalFrom = cut ? offset + cut / 1000 + settle : offset;
+                if (gap > 1 / 30) beginPreroll(gap - cut / 1000);
+                source.src = perchBase + path + (cut ? "-" + cut : "") + ".webm";
+                // webOS 2 only starts its native progressive player via the
+                // MP4 source hint. HTTP supplies the real video/webm MIME.
+                source.type = "video/mp4";
+            } else {
+                source.src = playUrl;
+                source.type = "application/vnd.apple.mpegurl";
+            }
+            saveSetting("perchSeen", "1");
+            report("Perch player " + plan.mode + " offset=" + offset);
+            if (!source.parentNode) video.appendChild(source);
+            video.load();
+        }
+        function selectPerch(retry) {
+            if (changing) return;
+            changing = true;
+            var req = new XMLHttpRequest();
+            req.open("GET", perchBase + (retry ? "fallback" : "select?uhd=" +
+                (perchUHD() ? "1" : "0") + (perchVP9Mode() === "qhd60" ? "&qhd60=1" : perchVP9Mode() === "webm" ? "&native=1" : "") +
+                "&allowFallback=" + (perchFallback() ? "1" : "0") + "&hd=" + (perch60() ? 60 : 30)), true);
+            req.timeout = 45000;
+            req.onloadend = function () {
+                if (!video.parentNode) return;
+                var plan;
+                try { plan = JSON.parse(req.responseText); } catch (e) {}
+                if (!plan || plan.mode === "blocked" || (retry && plan.mode !== "avc"))
+                    return stopQuality(plan || qualityPlan);
+                requestedPlay = !!plan.rate;
+                setPerchSource(plan);
+            };
+            req.send();
+        }
+        function recoverPerch(reason) {
+            if (qualityStopped || changing || !video.parentNode) return;
+            if (!vp9) return stopQuality(qualityPlan);
+            report("Perch recovery " + reason);
+            resumeAt = offset + (preroll ? preroll.target : video.currentTime || lastTime);
+            if (preroll) video.pause();
+            cancelPreroll();
+            selectPerch(true);
+        }
+        if (/^http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]{32}\/perch\.m3u8$/.test(playUrl)) {
+            perchBase = playUrl.replace(/perch\.m3u8$/, "");
+            stateUrl = perchBase + "state";
+            video.addEventListener("playing", displaySubstitution);
+            video.addEventListener("timeupdate", displaySubstitution);
+            video.addEventListener("error", function () { recoverPerch("video error"); });
+            source.addEventListener("error", function () { recoverPerch("source error"); });
+            video.addEventListener("loadeddata", checkPreroll);
+            video.addEventListener("playing", checkPreroll);
+            video.addEventListener("ended", function () {
+                if (offset + video.currentTime + 1 < expectedDuration) recoverPerch("early end");
+            });
+            video.addEventListener("loadedmetadata", function () {
+                if (!vp9 && resumeAt !== null && isFinite(video.duration)) {
+                    video.currentTime = Math.min(resumeAt, video.duration);
+                    resumeAt = null;
+                }
+            });
+        } else if (/^[a-f0-9]{32}$/.test(p.playbackToken)) {
+            stateUrl = "http://127.0.0.1:" + EVENT_PORT + "/sync/" + p.playbackToken;
+        }
+        if (stateUrl) {
+            var syncPlayer = function () {
+                if (qualityStopped || !video.parentNode) return;
+                if (changing) return setTimeout(syncPlayer, 400);
+                var request = new XMLHttpRequest(), t = video.currentTime || 0;
+                if (vp9) {
+                    if (!mayPlay() || (video.videoWidth && t > lastTime + 0.05)) {
+                        lastMotion = Date.now();
+                        lastTime = t;
+                    } else if (!video.ended && Date.now() - lastMotion > 12000) {
+                        recoverPerch("stalled");
+                        return setTimeout(syncPlayer, 400);
+                    }
+                }
+                var buffered = video.buffered;
+                var end = buffered.length ? offset + buffered.end(buffered.length - 1) : 0;
+                var position = offset + place();
+                // On ended, LG rounds the final WebM clock down to whole
+                // seconds. Keep the fractional tail in AirPlay progress.
+                if (vp9 && video.ended && offset + t + 1 >= expectedDuration) {
+                    position = end = expectedDuration;
+                }
+                // LG estimates a shorter duration for raw TS. Preserve the manifest timeline.
+                if (hlsDuration && video.ended && Math.abs(position - hlsDuration) <= 1.1)
+                    position = end = hlsDuration;
+                request.open("GET", stateUrl + "?t=" + position +
+                    (vp9 ? "&applied=" + appliedSeek : "") +
+                    "&end=" + end + "&ready=" + (video.readyState >= 1 && (!vp9 || video.videoWidth) ? 1 : 0) +
+                    "&play=" + (preroll || video.paused || video.ended ? 0 : 1) +
+                    (p.playbackToken ? "&duration=" + (hlsDuration || (isFinite(video.duration) ? video.duration : 0)) +
+                        (video.seeking || (adaptive && preroll) ? "" : "&applied=" + appliedSeek) +
+                        (video.ended ? "&ended=1" : "") : ""), true);
+                request.timeout = 2000;
+                request.onloadend = function () {
+                    if (!video.parentNode) return;
+                    var state, delay = vp9 ? 150 : 400;
+                    if (qualityStopped || !video.parentNode) return;
+                    if (!changing && request.status === 200) {
+                        try { state = JSON.parse(request.responseText); } catch (e) {}
+                    }
+                    // Poll at the end of the scrub window. The helper still
+                    // checks for newer targets before releasing the seek.
+                    if (vp9 && state && state.pending && state.pendingMs > 0)
+                        delay = Math.max(10, Math.min(320, state.pendingMs));
+                    setTimeout(syncPlayer, delay);
+                    if (!state) return;
+                    if (state.mode === "blocked") return stopQuality(state);
+                    if (vp9 && state.mode === "avc") return recoverPerch("helper");
+                    if (typeof state.rate !== "number") return;
+                    // Counted: the same choice again counts after a press on the TV.
+                    if (state.tracks && state.choice !== choice) {
+                        choice = state.choice;
+                        wanted = state.tracks;
+                        if (video.selectTracks) video.selectTracks(wanted);
+                    }
+                    if (vp9 && state.pending) {
+                        requestedPlay = false;
+                        video.pause();
+                        cancelPreroll();
+                        return;
+                    }
+                    if (vp9 && state.mode === "vp9" && state.serial > appliedSeek) {
+                        // A new WebM takes about a second to start on the UF850V.
+                        // Keep a healthy decoder for short forward moves, even
+                        // across a keyframe. Longer jumps can skip to a new GOP.
+                        var now = offset + video.currentTime;
+                        var restart = state.start > now && state.seek - now > 1;
+                        if (video.readyState < 2 || !video.videoWidth || video.ended ||
+                            video.error || video.seeking || restart ||
+                            state.seek < normalFrom || state.seek < now) {
+                            state.duration = expectedDuration;
+                            return setPerchSource(state);
+                        }
+                        cancelPreroll();
+                        appliedSeek = state.serial;
+                        lastMotion = Date.now();
+                        var target = Math.min(state.seek, expectedDuration - 0.05);
+                        report("Perch reuse decoder from=" + now + " target=" + target);
+                        if (target - now > 1 / 30) {
+                            beginPreroll(target - offset);
+                            checkPreroll();
+                        }
+                    }
+                    if (!video.readyState) return;
+                    requestedPlay = !!state.rate;
+                    if (state.serial > appliedSeek && !video.seeking) {
+                        if (!vp9 && isFinite(video.duration)) {
+                            seekDirect(state.seek);
+                            appliedSeek = state.serial;
+                        }
+                    }
+                    enforcePause();
+                    if (mayPlay() && video.paused && !video.ended) video.play();
+                };
+                request.send();
+            };
+            setTimeout(syncPlayer, 400);
+        }
+        // Sample the decoder independently of the playback clock.
+        var nextSample = 0;
+        function sampleDecoder() {
+            if (video.currentTime < nextSample && video.currentTime >= nextSample - 0.75 && !video.ended) return;
+            nextSample = video.currentTime + 0.75;
+            var quality = video.getVideoPlaybackQuality ? video.getVideoPlaybackQuality() : {};
+            report("decoder " + JSON.stringify({
+                ms: Math.round(video.currentTime * 1000),
+                frames: video.webkitDecodedFrameCount,
+                dropped: video.webkitDroppedFrameCount,
+                total: quality.totalVideoFrames,
+                lost: quality.droppedVideoFrames,
+                audio: video.webkitAudioDecodedByteCount,
+                video: video.webkitVideoDecodedByteCount,
+                tracks: video.audioTracks && video.audioTracks.length,
+                muted: video.muted,
+                volume: video.volume,
+                width: video.videoWidth,
+                height: video.videoHeight
+            }));
+        }
+        if (p.playbackToken) {
+            video.addEventListener("seeked", function () {
+                nextSample = 0;
+                sampleDecoder();
+            });
+        }
+        video.addEventListener("timeupdate", sampleDecoder);
+        video.addEventListener("ended", sampleDecoder);
+        source.type = /\.m3u8(\?|$)/i.test(playUrl)
+            ? "application/vnd.apple.mpegurl" : "video/mp4";
+        var initial = p.startPosition;
+        video.addEventListener("loadedmetadata", function () {
+            var reloadingAudio = switchTime !== null;
+            var target = reloadingAudio ? switchTime :
+                initial * (p.fractional ? (hlsDuration || video.duration) : 1);
+            initial = 0;
+            switchTime = null;
+            if (target > 0 && isFinite(video.duration)) {
+                try { seekDirect(target, reloadingAudio); } catch (e) { cancelPreroll(); }
+            }
+        });
+    } else {
+        video.mirroring = true;
+        mirrorSource(source, p);
+    }
+    var probe = p.hlsPort > 0 && p.hlsPort <= 65535 && /^[a-f0-9]{32}$/.test(p.playbackToken);
+    if (probe && !perchBase && playUrl && useNativeHls(playUrl)) {
+        report("Direct HLS via TV player");
+        probe = false;
+    }
+    /* Start a video file at once. The helper only steps in if it is fragmented. */
+    var early = probe && !perchBase && /^[^?#]*\.(?:mp4|m4v|mov)(?:[?#]|$)/i.test(playUrl);
+    if (!perchBase && (!probe || early)) video.appendChild(source);
     /* Like com.webos.app.miracast: play only once the pipeline has loaded */
     video.addEventListener("loadeddata", function () {
         report("loadeddata");
-        video.play();
+        if (mayPlay()) video.play();
     });
     /* umediaserver status: videoInfo, playbackNotificationInfo, errors */
     video.addEventListener("umsmediainfo", function (e) {
@@ -562,12 +1932,82 @@ function startPlayer() {
         report("error " + (video.error && video.error.code));
     });
     document.body.appendChild(video);
-    video.load();
+    if (perchBase) selectPerch(false);
+    else if (probe) {
+        var local = "http://127.0.0.1:" + Number(p.hlsPort) + "/" + p.playbackToken + "/";
+        var plan = new XMLHttpRequest();
+        plan.open("GET", local + "plan", true);
+        plan.timeout = /^https:|^http:\/\/127\.0\.0\.1:/.test(playUrl) ? 9400 : 4300;
+        plan.onloadend = function () {
+            if (!video.parentNode) return;
+            var result;
+            try { if (plan.status === 200) result = JSON.parse(plan.responseText); } catch (e) {}
+            if (early) {
+                if (!result || !(result.audio || result.ts)) return;
+                report("Fragmented file via transport stream");
+                if (video.readyState) switchTime = place();
+            }
+            if (result && result.wav) {
+                report("ALAC via PCM WAV " + result.bits + " bit " + result.rate + " Hz");
+                source.src = local + "audio.wav";
+                // webOS 2 rejects audio/wav on <video>. Keep its MP4 hint
+                // for dispatch. The loopback response identifies the WAV.
+                source.type = "video/mp4";
+            } else if (result && result.audio && !result.ts) {
+                report("HLS master audio=" + result.audio.length + " subtitles=" + result.subs.length);
+                adaptive = true;
+                var first = Math.max(0, wanted ? findTrack(result.audio, result.audioLangs || [], wanted.audio) : 0);
+                source.src = local + "audio" + first + ".m3u8";
+                source.type = "application/vnd.apple.mpegurl";
+                attachHlsTracks(video,local,result,function(index){
+                    switchTime = place();
+                    cancelPreroll();
+                    video.pause();
+                    source.src = local+"audio"+index+".m3u8";
+                    video.load();
+                }, first);
+                if (wanted) video.selectTracks(wanted);
+            } else if (result && result.ts && result.duration > 0) {
+                hlsDuration = result.duration;
+                report("HEVC HLS via continuous TS");
+                var sound = 0;
+                if (result.audio && (result.audio.length || result.subs.length)) {
+                    report("HEVC HLS audio=" + result.audio.length + " subtitles=" + result.subs.length);
+                    sound = Math.max(0, wanted ? findTrack(result.audio, result.audioLangs || [], wanted.audio) : 0);
+                    attachHlsTracks(video,local,result,function(index){
+                        switchTime = place();
+                        video.pause();
+                        source.src = local+"video"+index+".ts";
+                        video.load();
+                    }, sound);
+                    if (wanted) video.selectTracks(wanted);
+                }
+                source.src = local + "video" + (sound || "") + ".ts";
+                source.type = "video/mp4";
+            } else if (result && result.hls) {
+                /* A playlist whose address does not say so */
+                source.type = "application/vnd.apple.mpegurl";
+            }
+            video.appendChild(source);
+            video.load();
+        };
+        plan.send();
+        if (early) video.load();
+    } else video.load();
     report("player created " + p.width + "x" + p.height);
     if (p.clock) showClock();
 }
 
-document.addEventListener("webOSRelaunch", startPlayer, true);
+document.addEventListener("webOSRelaunch", function () {
+    var params = launchParams();
+    // webOS 2 leaves a background app hidden when it handles its own relaunch.
+    // Keep close and PIN dismissal silent.
+    if (!params.close && params.pin !== "" && window.PalmSystem &&
+            typeof PalmSystem.activate === "function") {
+        PalmSystem.activate();
+    }
+    startPlayer();
+}, true);
 startPlayer();
 </script>
 </body>

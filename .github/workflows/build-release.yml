@@ -46,4 +46,4 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" webos-build/output/*.ipk \
             --title "RPiPlay webOS $GITHUB_REF_NAME" \
-            --notes "AirPlay mirroring receiver for LG webOS TVs. Install the .ipk with \`webos-build/install-ipk.sh\` on a rooted TV — see [webos-build/INSTALL.md](blob/HEAD/webos-build/INSTALL.md)."
+            --notes "AirPlay mirroring receiver for LG webOS TVs. Install the .ipk with \`webos-build/install-ipk.sh\` on a rooted TV, or as any dev-mode app without root (open AirPlay Mirror once after the TV is switched on) — see [INSTALL.md](https://github.com/lastowl/RPiPlay/blob/${{ github.ref_name }}/webos-build/INSTALL.md)."

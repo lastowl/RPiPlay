@@ -23,9 +23,21 @@ typedef struct httpd_s httpd_t;
 
 struct httpd_callbacks_s {
 	void* opaque;
+	/* Optional Linux control-socket RTT observation, in microseconds. */
+	void (*conn_rtt)(void *ptr, unsigned usec);
 	void* (*conn_init)(void *opaque, unsigned char *local, int locallen, unsigned char *remote, int remotelen);
 	void  (*conn_request)(void *ptr, http_request_t *request, http_response_t **response);
 	void  (*conn_destroy)(void *ptr);
+	/* Optional: the connection's socket, valid until conn_destroy returns. */
+	void  (*conn_socket)(void *ptr, int fd);
+	/* HAP: return 1 once to switch this connection to encrypted control after
+	 * the current (plaintext) response has been sent. */
+	int   (*conn_hap)(void *ptr);
+	/* Return 1 to keep the socket after this response: the callback holds its own
+	 * dup of fd, and the server forgets the connection without shutting it down. */
+	int   (*conn_detach)(void *ptr, int fd);
+	/* HAP: derive the control-channel keys (outgoing/incoming) from the shared key. */
+	int   (*conn_hap_keys)(void *ptr, unsigned char out_key[32], unsigned char in_key[32]);
 };
 typedef struct httpd_callbacks_s httpd_callbacks_t;
 

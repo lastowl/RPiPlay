@@ -12,7 +12,7 @@
 #        ./webos-build/tv-run.sh [tv-ip] stop
 set -e
 
-TV="${1:-192.168.50.99}"
+TV="${1:-192.168.1.50}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 KEY="$HOME/.ssh/uf850v_webos"
 APP_DIR=/media/developer/apps/usr/palm/applications/com.rpiplay.airplay

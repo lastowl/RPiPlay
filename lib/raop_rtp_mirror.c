@@ -13,17 +13,20 @@
  */
 
 #include "raop_rtp_mirror.h"
+#include "music_remote.h"
 
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <assert.h>
 #include <errno.h>
+#include <time.h>
 #include <stdbool.h>
 #include <netinet/tcp.h>
 
 #include "raop.h"
 #include "netutils.h"
+#include "netaddr.h"
 #include "compat.h"
 #include "logger.h"
 #include "byteutils.h"
@@ -31,19 +34,10 @@
 #include "stream.h"
 
 
-struct h264codec_s {
-    unsigned char compatibility;
-    short pps_size;
-    short sps_size;
-    unsigned char level;
-    unsigned char number_of_pps;
-    unsigned char* picture_parameter_set;
-    unsigned char profile_high;
-    unsigned char reserved_3_and_sps;
-    unsigned char reserved_6_and_nal;
-    unsigned char* sequence_parameter_set;
-    unsigned char version;
-};
+#include "mirror_nal.h"
+#ifdef RPIPLAY_WEBOS
+#include "mirror_test.h"
+#endif
 
 struct raop_rtp_mirror_s {
     logger_t *logger;
@@ -52,6 +46,7 @@ struct raop_rtp_mirror_s {
 
     /* Buffer to handle all resends */
     mirror_buffer_t *buffer;
+    struct music_remote *remote; /* borrowed; NULL if the sender takes no commands */
 
     /* Remote address as sockaddr */
     struct sockaddr_storage remote_saddr;
@@ -75,28 +70,11 @@ struct raop_rtp_mirror_s {
 static int
 raop_rtp_parse_remote(raop_rtp_mirror_t *raop_rtp_mirror, const unsigned char *remote, int remotelen)
 {
-    char current[25];
-    int family;
-    int ret;
+    char address[NETADDR_TEXT];
     assert(raop_rtp_mirror);
-    if (remotelen == 4) {
-        family = AF_INET;
-    } else if (remotelen == 16) {
-        family = AF_INET6;
-    } else {
-        return -1;
-    }
-    memset(current, 0, sizeof(current));
-    sprintf(current, "%d.%d.%d.%d", remote[0], remote[1], remote[2], remote[3]);
-    logger_log(raop_rtp_mirror->logger, LOGGER_DEBUG, "raop_rtp_mirror parse remote ip = %s", current);
-    ret = netutils_parse_address(family, current,
-                                 &raop_rtp_mirror->remote_saddr,
-                                 sizeof(raop_rtp_mirror->remote_saddr));
-    if (ret < 0) {
-        return -1;
-    }
-    raop_rtp_mirror->remote_saddr_len = ret;
-    return 0;
+    logger_log(raop_rtp_mirror->logger, LOGGER_DEBUG, "raop_rtp_mirror remote ip = %s", netaddr_text(remote, remotelen, address));
+    raop_rtp_mirror->remote_saddr_len = netaddr_sockaddr(&raop_rtp_mirror->remote_saddr, remote, remotelen, 0);
+    return raop_rtp_mirror->remote_saddr_len ? 0 : -1;
 }
 
 #define NO_FLUSH (-42)
@@ -140,9 +118,60 @@ raop_rtp_init_mirror_aes(raop_rtp_mirror_t *raop_rtp_mirror, uint64_t streamConn
     mirror_buffer_init_aes(raop_rtp_mirror->buffer, streamConnectionID);
 }
 
+void
+raop_rtp_init_mirror_chacha(raop_rtp_mirror_t *raop_rtp_mirror, uint64_t streamConnectionID)
+{
+    mirror_buffer_init_chacha(raop_rtp_mirror->buffer, streamConnectionID);
+}
+
+void
+raop_rtp_mirror_set_secret(raop_rtp_mirror_t *raop_rtp_mirror, const unsigned char *secret, int len)
+{
+    mirror_buffer_set_secret(raop_rtp_mirror->buffer, secret, len);
+}
+
+void
+raop_rtp_mirror_set_remote(raop_rtp_mirror_t *raop_rtp_mirror, struct music_remote *remote)
+{
+    raop_rtp_mirror->remote = remote;
+}
+
 //#define DUMP_H264
 
 #define RAOP_PACKET_LEN 32768
+#define STREAM_GONE_SECONDS 3       /* then stop showing its last picture */
+
+int
+raop_rtp_mirror_keepalive(int fd)
+{
+    int on = 1, idle = 6, interval = 2, probes = 3;
+    if (setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof(on)) < 0 ||
+        setsockopt(fd, SOL_TCP, TCP_KEEPIDLE, &idle, sizeof(idle)) < 0 ||
+        setsockopt(fd, SOL_TCP, TCP_KEEPINTVL, &interval, sizeof(interval)) < 0 ||
+        setsockopt(fd, SOL_TCP, TCP_KEEPCNT, &probes, sizeof(probes)) < 0) return -1;
+    return 0;
+}
+
+/* Whose picture is on the screen. A phone that comes back quickly has a new
+ * mirror running before its old one ends, and the old one must not close it. */
+static raop_rtp_mirror_t *showing;
+
+static void
+show(raop_rtp_mirror_t *mirror, h264_decode_struct *frame)
+{
+    __atomic_store_n(&showing, mirror, __ATOMIC_SEQ_CST);
+    mirror->callbacks.video_process(mirror->callbacks.cls, mirror->ntp, frame);
+}
+
+void
+raop_rtp_mirror_over(raop_rtp_mirror_t *mirror, const char *why)
+{
+    raop_rtp_mirror_t *mine = mirror;
+    if (!__atomic_compare_exchange_n(&showing, &mine, NULL, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) return;
+    logger_log(mirror->logger, LOGGER_INFO, "Mirror picture over: %s", why);
+    if (mirror->callbacks.video_end) mirror->callbacks.video_end(mirror->callbacks.cls);
+}
+
 /**
  * Mirror
  */
@@ -157,6 +186,8 @@ raop_rtp_mirror_thread(void *arg)
     memset(packet, 0 , 128);
     unsigned char* payload = NULL;
     unsigned int readstart = 0;
+    int codec = -1, hevc_session = 0;
+    time_t closed_at = 0;
 
 #ifdef DUMP_H264
     // C decrypted
@@ -176,6 +207,12 @@ raop_rtp_mirror_thread(void *arg)
             break;
         }
         MUTEX_UNLOCK(raop_rtp_mirror->run_mutex);
+
+        struct timespec clock;
+        if (closed_at && !clock_gettime(CLOCK_MONOTONIC, &clock) && clock.tv_sec - closed_at >= STREAM_GONE_SECONDS) {
+            closed_at = 0;
+            raop_rtp_mirror_over(raop_rtp_mirror, "the sender closed the stream");
+        }
 
         /* Set timeout value to 5ms */
         tv.tv_sec = 0;
@@ -219,24 +256,11 @@ raop_rtp_mirror_thread(void *arg)
                 logger_log(raop_rtp_mirror->logger, LOGGER_ERR, "raop_rtp_mirror could not set stream socket timeout %d %s", errno, strerror(errno));
                 break;
             }
-            int option;
-            option = 1;
-            if (setsockopt(stream_fd, SOL_SOCKET, SO_KEEPALIVE, &option, sizeof(option)) < 0) {
+            if (raop_rtp_mirror_keepalive(stream_fd) < 0)
                 logger_log(raop_rtp_mirror->logger, LOGGER_WARNING, "raop_rtp_mirror could not set stream socket keepalive %d %s", errno, strerror(errno));
-            }
-            option = 60;
-            if (setsockopt(stream_fd, SOL_TCP, TCP_KEEPIDLE, &option, sizeof(option)) < 0) {
-                logger_log(raop_rtp_mirror->logger, LOGGER_WARNING, "raop_rtp_mirror could not set stream socket keepalive time %d %s", errno, strerror(errno));
-            }
-            option = 10;
-            if (setsockopt(stream_fd, SOL_TCP, TCP_KEEPINTVL, &option, sizeof(option)) < 0) {
-                logger_log(raop_rtp_mirror->logger, LOGGER_WARNING, "raop_rtp_mirror could not set stream socket keepalive interval %d %s", errno, strerror(errno));
-            }
-            option = 6;
-            if (setsockopt(stream_fd, SOL_TCP, TCP_KEEPCNT, &option, sizeof(option)) < 0) {
-                logger_log(raop_rtp_mirror->logger, LOGGER_WARNING, "raop_rtp_mirror could not set stream socket keepalive probes %d %s", errno, strerror(errno));
-            }
+            closed_at = 0;
             readstart = 0;
+            codec = -1;
         }
 
         if (stream_fd != -1 && FD_ISSET(stream_fd, &rfds)) {
@@ -250,8 +274,10 @@ raop_rtp_mirror_thread(void *arg)
 
             if (payload == NULL && ret == 0) {
                 logger_log(raop_rtp_mirror->logger, LOGGER_ERR, "raop_rtp_mirror tcp socket closed");
-                FD_CLR(stream_fd, &rfds);
+                closesocket(stream_fd);
+                readstart = 0;  /* A reconnect starts with a new header. */
                 stream_fd = -1;
+                if (!clock_gettime(CLOCK_MONOTONIC, &clock)) closed_at = clock.tv_sec;
                 continue;
             } else if (payload == NULL && ret == -1) {
                 if (errno == EAGAIN || errno == EWOULDBLOCK) continue; // Timeouts can happen even if the connection is fine
@@ -264,7 +290,9 @@ raop_rtp_mirror_thread(void *arg)
             unsigned short payload_option = byteutils_get_short(packet, 6);
 
             if (payload == NULL) {
-                payload = malloc(payload_size);
+                if (payload_size < 0 || payload_size > 32*1024*1024) break;
+                payload = malloc(payload_size ? payload_size : 1);
+                if (!payload) break;
                 readstart = 0;
             }
 
@@ -306,100 +334,77 @@ raop_rtp_mirror_thread(void *arg)
 
                 // Decrypt data
                 unsigned char* payload_decrypted = malloc(payload_size);
-                mirror_buffer_decrypt(raop_rtp_mirror->buffer, payload, payload_decrypted, payload_size);
-
-                int nalu_type = payload[4] & 0x1f;
-                int nalu_size = 0;
-                int nalus_count = 0;
-
-                // It seems the AirPlay protocol prepends NALs with their size, which we're replacing with the 4-byte
-                // start code for the NAL Byte-Stream Format.
-                while (nalu_size < payload_size) {
-                    int nc_len = (payload_decrypted[nalu_size + 0] << 24) | (payload_decrypted[nalu_size + 1] << 16) |
-                                 (payload_decrypted[nalu_size + 2] << 8) | (payload_decrypted[nalu_size + 3]);
-                    assert(nc_len > 0);
-
-                    payload_decrypted[nalu_size + 0] = 0;
-                    payload_decrypted[nalu_size + 1] = 0;
-                    payload_decrypted[nalu_size + 2] = 0;
-                    payload_decrypted[nalu_size + 3] = 1;
-                    nalu_size += nc_len + 4;
-                    nalus_count++;
+                if (!payload_decrypted) break;
+                int payload_decrypted_size = 0;
+                if (mirror_buffer_decrypt_frame(raop_rtp_mirror->buffer, payload, payload_size,
+                                                payload_decrypted, &payload_decrypted_size,
+                                                packet, 128) != 0 ||
+                    payload_decrypted_size <= 0) {
+                    logger_log(raop_rtp_mirror->logger, LOGGER_ERR,
+                               "raop_rtp_mirror could not decrypt a %d-byte payload", payload_size);
+                    /* Later frames build on the lost one. */
+                    if (raop_rtp_mirror->remote) music_remote_want_key(raop_rtp_mirror->remote, 1);
+                    free(payload_decrypted);
+                    free(payload);
+                    payload = NULL;
+                    memset(packet, 0, 128);
+                    readstart = 0;
+                    continue;
                 }
 
-                // logger_log(raop_rtp_mirror->logger, LOGGER_DEBUG, "nalutype = %d", nalu_type);
-                // logger_log(raop_rtp_mirror->logger, LOGGER_DEBUG, "nalu_size = %d, payloadsize = %d nalus_count = %d",
-                //        nalu_size, payload_size, nalus_count);
-
+                if (codec >= 0 && mirror_annexb(payload_decrypted, payload_decrypted_size)) {
+                    h264_decode_struct frame = {0};
+                    frame.data_len = payload_decrypted_size;
+                    frame.data = payload_decrypted;
+                    frame.frame_type = codec + 1;
+                    frame.pts = ntp_timestamp;
 #ifdef DUMP_H264
-                fwrite(payload_decrypted, payload_size, 1, file);
+                    fwrite(frame.data, frame.data_len, 1, file);
 #endif
-
-                h264_decode_struct h264_data;
-                h264_data.data_len = payload_size;
-                h264_data.data = payload_decrypted;
-                h264_data.frame_type = 1;
-                h264_data.pts = ntp_timestamp;
-
-                raop_rtp_mirror->callbacks.video_process(raop_rtp_mirror->callbacks.cls, raop_rtp_mirror->ntp, &h264_data);
+                    show(raop_rtp_mirror, &frame);
+                    if (raop_rtp_mirror->remote)
+                        music_remote_want_key(raop_rtp_mirror->remote, frame.want_key);
+                }
                 free(payload_decrypted);
-
-            } else if ((payload_type & 255) == 1) {
-                // The information in the payload contains an SPS and a PPS NAL
-
-                float width_source = byteutils_get_float(packet, 40);
-                float height_source = byteutils_get_float(packet, 44);
-                float width = byteutils_get_float(packet, 56);
-                float height = byteutils_get_float(packet, 60);
-                logger_log(raop_rtp_mirror->logger, LOGGER_DEBUG, "raop_rtp_mirror width_source = %f height_source = %f width = %f height = %f",
-                           width_source, height_source, width, height);
-
-                // The sps_pps is not encrypted
-                h264codec_t h264;
-                h264.version = payload[0];
-                h264.profile_high = payload[1];
-                h264.compatibility = payload[2];
-                h264.level = payload[3];
-                h264.reserved_6_and_nal = payload[4];
-                h264.reserved_3_and_sps = payload[5];
-                h264.sps_size = (short) (((payload[6] & 255) << 8) + (payload[7] & 255));
-                logger_log(raop_rtp_mirror->logger, LOGGER_DEBUG, "raop_rtp_mirror sps size = %d", h264.sps_size);
-                h264.sequence_parameter_set = malloc(h264.sps_size);
-                memcpy(h264.sequence_parameter_set, payload + 8, h264.sps_size);
-                h264.number_of_pps = payload[h264.sps_size + 8];
-                h264.pps_size = (short) (((payload[h264.sps_size + 9] & 2040) + payload[h264.sps_size + 10]) & 255);
-                h264.picture_parameter_set = malloc(h264.pps_size);
-                logger_log(raop_rtp_mirror->logger, LOGGER_DEBUG, "raop_rtp_mirror pps size = %d", h264.pps_size);
-                memcpy(h264.picture_parameter_set, payload + h264.sps_size + 11, h264.pps_size);
-
-                if (h264.sps_size + h264.pps_size < 102400) {
-                    // Copy the sps and pps into a buffer to hand to the decoder
-                    int sps_pps_len = (h264.sps_size + h264.pps_size) + 8;
-                    unsigned char sps_pps[sps_pps_len];
-                    sps_pps[0] = 0;
-                    sps_pps[1] = 0;
-                    sps_pps[2] = 0;
-                    sps_pps[3] = 1;
-                    memcpy(sps_pps + 4, h264.sequence_parameter_set, h264.sps_size);
-                    sps_pps[h264.sps_size + 4] = 0;
-                    sps_pps[h264.sps_size + 5] = 0;
-                    sps_pps[h264.sps_size + 6] = 0;
-                    sps_pps[h264.sps_size + 7] = 1;
-                    memcpy(sps_pps + h264.sps_size + 8, h264.picture_parameter_set, h264.pps_size);
-
-#ifdef DUMP_H264
-                    fwrite(sps_pps, sps_pps_len, 1, file);
+            } else if (payload_type == 1 && payload_size) {
+                int hevc = payload_size >= 8 && !memcmp(payload+4, "hvc1", 4);
+                int enabled = !hevc;
+#ifdef RPIPLAY_WEBOS
+                /* A quality change mid-session leaves the sender on the codec it
+                 * started with, even when the new offer is H.264 only. */
+                enabled |= hevc_session || mirror_hevc_enabled();
 #endif
-
-                    h264_decode_struct h264_data;
-                    h264_data.data_len = sps_pps_len;
-                    h264_data.data = sps_pps;
-                    h264_data.frame_type = 0;
-                    h264_data.pts = 0;
-                    raop_rtp_mirror->callbacks.video_process(raop_rtp_mirror->callbacks.cls, raop_rtp_mirror->ntp, &h264_data);
+                codec = -1;
+                unsigned char *config = enabled && payload_size <= 102400 ?
+                    malloc(payload_size+4) : NULL;
+                int count = config ? mirror_config(payload, payload_size, config, hevc) : 0;
+                logger_log(raop_rtp_mirror->logger, count ? LOGGER_INFO : LOGGER_WARNING,
+                           "Mirror configuration %s bytes=%d AnnexB=%d",
+                           hevc ? "HEVC" : "AVC", payload_size, count);
+                if (!count)
+                    logger_log(raop_rtp_mirror->logger, LOGGER_ERR,
+                               "Mirror picture stopped: %s, waiting for a usable stream header",
+                               enabled ? "header not understood" : "HEVC is not accepted here");
+                if (count) {
+                    codec = hevc ? 2 : 0;
+                    hevc_session |= hevc;
+                    h264_decode_struct frame = {0};
+                    frame.data = config;
+                    frame.data_len = count;
+                    frame.frame_type = codec;
+                    if (hevc) {
+                        unsigned w=payload[32]*256u+payload[33];
+                        unsigned h=payload[34]*256u+payload[35];
+                        logger_log(raop_rtp_mirror->logger, LOGGER_INFO,
+                                   "HEVC %ux%u profile=%u level=%u chroma=%u bits=%u",
+                                   w,h,payload[95]&31,payload[106],payload[110]&3,8+(payload[111]&7));
+                    }
+#ifdef DUMP_H264
+                    fwrite(config, count, 1, file);
+#endif
+                    show(raop_rtp_mirror, &frame);
                 }
-                free(h264.picture_parameter_set);
-                free(h264.sequence_parameter_set);
+                free(config);
             }
 
             free(payload);
@@ -409,6 +414,7 @@ raop_rtp_mirror_thread(void *arg)
         }
     }
 
+    free(payload);
     /* Close the stream file descriptor */
     if (stream_fd != -1) {
         closesocket(stream_fd);
@@ -422,8 +428,10 @@ raop_rtp_mirror_thread(void *arg)
 
     // Ensure running reflects the actual state
     MUTEX_LOCK(raop_rtp_mirror->run_mutex);
+    int lost = raop_rtp_mirror->running;    /* nobody asked it to stop */
     raop_rtp_mirror->running = false;
     MUTEX_UNLOCK(raop_rtp_mirror->run_mutex);
+    if (lost) raop_rtp_mirror_over(raop_rtp_mirror, "the stream was lost");
 
     logger_log(raop_rtp_mirror->logger, LOGGER_DEBUG, "raop_rtp_mirror exiting TCP thread");
 
@@ -444,10 +452,7 @@ raop_rtp_start_mirror(raop_rtp_mirror_t *raop_rtp_mirror, int use_udp, unsigned 
         return;
     }
 
-    if (raop_rtp_mirror->remote_saddr.ss_family == AF_INET6) {
-        use_ipv6 = 1;
-    }
-    use_ipv6 = 0;
+    use_ipv6 = raop_rtp_mirror->remote_saddr.ss_family == AF_INET6;
     if (raop_rtp_init_mirror_sockets(raop_rtp_mirror, use_ipv6) < 0) {
         logger_log(raop_rtp_mirror->logger, LOGGER_ERR, "raop_rtp_mirror initializing sockets failed");
         MUTEX_UNLOCK(raop_rtp_mirror->run_mutex);
@@ -466,23 +471,22 @@ raop_rtp_start_mirror(raop_rtp_mirror_t *raop_rtp_mirror, int use_udp, unsigned 
 void raop_rtp_mirror_stop(raop_rtp_mirror_t *raop_rtp_mirror) {
     assert(raop_rtp_mirror);
 
-    /* Check that we are running and thread is not
-     * joined (should never be while still running) */
+    /* A worker that exited on EOF still needs joining. */
     MUTEX_LOCK(raop_rtp_mirror->run_mutex);
-    if (!raop_rtp_mirror->running || raop_rtp_mirror->joined) {
+    if (raop_rtp_mirror->joined) {
         MUTEX_UNLOCK(raop_rtp_mirror->run_mutex);
         return;
     }
     raop_rtp_mirror->running = 0;
     MUTEX_UNLOCK(raop_rtp_mirror->run_mutex);
 
+    /* Join the thread */
+    THREAD_JOIN(raop_rtp_mirror->thread_mirror);
+
     if (raop_rtp_mirror->mirror_data_sock != -1) {
         closesocket(raop_rtp_mirror->mirror_data_sock);
         raop_rtp_mirror->mirror_data_sock = -1;
     }
-
-    /* Join the thread */
-    THREAD_JOIN(raop_rtp_mirror->thread_mirror);
 
     /* Mark thread as joined */
     MUTEX_LOCK(raop_rtp_mirror->run_mutex);
@@ -493,6 +497,7 @@ void raop_rtp_mirror_stop(raop_rtp_mirror_t *raop_rtp_mirror) {
 void raop_rtp_mirror_destroy(raop_rtp_mirror_t *raop_rtp_mirror) {
     if (raop_rtp_mirror) {
         raop_rtp_mirror_stop(raop_rtp_mirror);
+        raop_rtp_mirror_over(raop_rtp_mirror, "the connection ended");
         MUTEX_DESTROY(raop_rtp_mirror->run_mutex);
         mirror_buffer_destroy(raop_rtp_mirror->buffer);
         free(raop_rtp_mirror);

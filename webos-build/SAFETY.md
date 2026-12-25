@@ -293,7 +293,8 @@ System calls it makes (`luna-send`):
   remote-key events from `/dev/input` (never grabbed, nothing stored)
 - `com.webos.notification/createToast`: the warning a minute before the
   idle screen-off
-- `reboot`, only when you press OK on the "video player didn't start"
+- `reboot`, once by `install-ipk.sh` after an install (not with
+  `--no-reboot`), and when you press OK on the "video player didn't start"
   message (rooted; the request is ignored unless that message is showing)
 
 - `com.webos.applicationManager/launch` and `closeByAppId` for

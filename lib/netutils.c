@@ -17,6 +17,7 @@
 #include <assert.h>
 
 #include "compat.h"
+#include "netaddr.h"
 
 int
 netutils_init()
@@ -52,33 +53,10 @@ netutils_cleanup()
 unsigned char *
 netutils_get_address(void *sockaddr, int *length)
 {
-    unsigned char ipv4_prefix[] = { 0,0,0,0,0,0,0,0,0,0,255,255 };
-    struct sockaddr *address = sockaddr;
-
-    assert(address);
+    assert(sockaddr);
     assert(length);
 
-    if (address->sa_family == AF_INET) {
-        struct sockaddr_in *sin;
-
-        sin = (struct sockaddr_in *)address;
-        *length = sizeof(sin->sin_addr.s_addr);
-        return (unsigned char *)&sin->sin_addr.s_addr;
-    } else if (address->sa_family == AF_INET6) {
-        struct sockaddr_in6 *sin6;
-
-        sin6 = (struct sockaddr_in6 *)address;
-        if (!memcmp(sin6->sin6_addr.s6_addr, ipv4_prefix, 12)) {
-            /* Actually an embedded IPv4 address */
-            *length = sizeof(sin6->sin6_addr.s6_addr)-12;
-            return (sin6->sin6_addr.s6_addr+12);
-        }
-        *length = sizeof(sin6->sin6_addr.s6_addr);
-        return sin6->sin6_addr.s6_addr;
-    }
-
-    *length = 0;
-    return NULL;
+    return netaddr_bytes(sockaddr, length);
 }
 
 int

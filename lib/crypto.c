@@ -27,6 +27,7 @@
 #include <openssl/err.h>
 #include <openssl/rand.h>
 #include <openssl/pem.h>
+#include <openssl/hmac.h>
 
 #include <assert.h>
 #include <stdlib.h>
@@ -341,6 +342,157 @@ int gcm_decrypt(unsigned char *ciphertext, int ciphertext_len, unsigned char *pl
         /* Verify failed */
         return -1;
     }
+}
+
+// ChaCha20-Poly1305 (AirPlay 2 data streams)
+
+int chacha20_poly1305_decrypt(const unsigned char key[32], const unsigned char nonce[12],
+                              const unsigned char *in, int in_len,
+                              const unsigned char tag[16], unsigned char *out)
+{
+    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    int len = 0, ret = -1;
+
+    if (!ctx)
+        return -1;
+
+    if (1 != EVP_DecryptInit_ex(ctx, EVP_chacha20_poly1305(), NULL, NULL, NULL)) goto done;
+    if (1 != EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN, 12, NULL)) goto done;
+    if (1 != EVP_DecryptInit_ex(ctx, NULL, NULL, key, nonce)) goto done;
+    if (in_len > 0 && 1 != EVP_DecryptUpdate(ctx, out, &len, in, in_len)) goto done;
+    if (1 != EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, 16, (void *) tag)) goto done;
+    if (1 != EVP_DecryptFinal_ex(ctx, out + len, &len)) goto done;
+
+    ret = in_len;   /* ChaCha20-Poly1305 is a stream cipher: none added */
+
+done:
+    EVP_CIPHER_CTX_free(ctx);
+    return ret;
+}
+
+int chacha20_poly1305_encrypt(const unsigned char key[32], const unsigned char nonce[12],
+                              const unsigned char *in, int in_len,
+                              unsigned char *out, unsigned char tag[16])
+{
+    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    int len = 0, ret = -1;
+
+    if (!ctx)
+        return -1;
+
+    if (1 != EVP_EncryptInit_ex(ctx, EVP_chacha20_poly1305(), NULL, NULL, NULL)) goto done;
+    if (1 != EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN, 12, NULL)) goto done;
+    if (1 != EVP_EncryptInit_ex(ctx, NULL, NULL, key, nonce)) goto done;
+    if (in_len > 0 && 1 != EVP_EncryptUpdate(ctx, out, &len, in, in_len)) goto done;
+    if (1 != EVP_EncryptFinal_ex(ctx, out + len, &len)) goto done;
+    if (1 != EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, 16, tag)) goto done;
+
+    ret = in_len;
+
+done:
+    EVP_CIPHER_CTX_free(ctx);
+    return ret;
+}
+
+int chacha20_poly1305_encrypt_aad(const unsigned char key[32], const unsigned char nonce[12],
+                                  const unsigned char *aad, int aad_len,
+                                  const unsigned char *in, int in_len,
+                                  unsigned char *out, unsigned char tag[16])
+{
+    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    int len = 0, ret = -1;
+
+    if (!ctx)
+        return -1;
+    if (1 != EVP_EncryptInit_ex(ctx, EVP_chacha20_poly1305(), NULL, NULL, NULL)) goto done;
+    if (1 != EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN, 12, NULL)) goto done;
+    if (1 != EVP_EncryptInit_ex(ctx, NULL, NULL, key, nonce)) goto done;
+    if (aad_len > 0 && 1 != EVP_EncryptUpdate(ctx, NULL, &len, aad, aad_len)) goto done;
+    if (in_len > 0 && 1 != EVP_EncryptUpdate(ctx, out, &len, in, in_len)) goto done;
+    if (1 != EVP_EncryptFinal_ex(ctx, out + len, &len)) goto done;
+    if (1 != EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, 16, tag)) goto done;
+    ret = in_len;
+
+done:
+    EVP_CIPHER_CTX_free(ctx);
+    return ret;
+}
+
+int chacha20_poly1305_decrypt_aad(const unsigned char key[32], const unsigned char nonce[12],
+                                  const unsigned char *aad, int aad_len,
+                                  const unsigned char *in, int in_len,
+                                  const unsigned char tag[16], unsigned char *out)
+{
+    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    int len = 0, ret = -1;
+
+    if (!ctx)
+        return -1;
+    if (1 != EVP_DecryptInit_ex(ctx, EVP_chacha20_poly1305(), NULL, NULL, NULL)) goto done;
+    if (1 != EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN, 12, NULL)) goto done;
+    if (1 != EVP_DecryptInit_ex(ctx, NULL, NULL, key, nonce)) goto done;
+    if (aad_len > 0 && 1 != EVP_DecryptUpdate(ctx, NULL, &len, aad, aad_len)) goto done;
+    if (in_len > 0 && 1 != EVP_DecryptUpdate(ctx, out, &len, in, in_len)) goto done;
+    if (1 != EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, 16, (void *) tag)) goto done;
+    if (1 != EVP_DecryptFinal_ex(ctx, out + len, &len)) goto done;
+    ret = in_len;
+
+done:
+    EVP_CIPHER_CTX_free(ctx);
+    return ret;
+}
+
+// HKDF-SHA512 (extract + expand), as HomeKit's PairingSessionDeriveKey does
+
+static int hmac_sha512(const unsigned char *key, int key_len,
+                       const unsigned char *data, int data_len,
+                       unsigned char out[64])
+{
+    unsigned int out_len = 64;
+    return HMAC(EVP_sha512(), key, key_len, data, data_len, out, &out_len) ? 0 : -1;
+}
+
+int hkdf_sha512(const unsigned char *secret, int secret_len,
+                const unsigned char *salt, int salt_len,
+                const unsigned char *info, int info_len,
+                unsigned char *out, int out_len)
+{
+    unsigned char prk[64];
+    unsigned char t[64];
+    int t_len = 0, pos = 0, ctr = 1;
+    unsigned char buf[64 + 256 + 1];
+
+    if (out_len <= 0 || info_len < 0 || info_len > 256)
+        return -1;
+
+    /* HKDF-Extract: PRK = HMAC-SHA512(salt, secret) */
+    if (hmac_sha512(salt, salt_len, secret, secret_len, prk) != 0)
+        return -1;
+
+    /* HKDF-Expand: T(i) = HMAC-SHA512(PRK, T(i-1) | info | i) */
+    while (pos < out_len) {
+        int bl = 0, take;
+        if (t_len) {
+            memcpy(buf, t, t_len);
+            bl += t_len;
+        }
+        if (info_len) {
+            memcpy(buf + bl, info, info_len);
+            bl += info_len;
+        }
+        buf[bl++] = (unsigned char) ctr;
+        if (hmac_sha512(prk, sizeof(prk), buf, bl, t) != 0)
+            return -1;
+        t_len = 64;
+        take = out_len - pos < 64 ? out_len - pos : 64;
+        memcpy(out + pos, t, take);
+        pos += take;
+        ctr++;
+    }
+
+    memset(prk, 0, sizeof(prk));
+    memset(t, 0, sizeof(t));
+    return 0;
 }
 
 // ED25519

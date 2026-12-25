@@ -2,7 +2,10 @@
 #include <string.h>
 #include <assert.h>
 
+#include <openssl/crypto.h>
+
 #include "fairplay.h"
+#include "fairplay_v2.h"
 #include "playfair/playfair.h"
 
 char reply_message[4][142] = {{0x46,0x50,0x4c,0x59,0x03,0x01,0x02,0x00,0x00,0x00,0x00,0x82,0x02,0x00,0x0f,0x9f,0x3f,0x9e,0x0a,0x25,0x21,0xdb,0xdf,0x31,0x2a,0xb2,0xbf,0xb2,0x9e,0x8d,0x23,0x2b,0x63,0x76,0xa8,0xc8,0x18,0x70,0x1d,0x22,0xae,0x93,0xd8,0x27,0x37,0xfe,0xaf,0x9d,0xb4,0xfd,0xf4,0x1c,0x2d,0xba,0x9d,0x1f,0x49,0xca,0xaa,0xbf,0x65,0x91,0xac,0x1f,0x7b,0xc6,0xf7,0xe0,0x66,0x3d,0x21,0xaf,0xe0,0x15,0x65,0x95,0x3e,0xab,0x81,0xf4,0x18,0xce,0xed,0x09,0x5a,0xdb,0x7c,0x3d,0x0e,0x25,0x49,0x09,0xa7,0x98,0x31,0xd4,0x9c,0x39,0x82,0x97,0x34,0x34,0xfa,0xcb,0x42,0xc6,0x3a,0x1c,0xd9,0x11,0xa6,0xfe,0x94,0x1a,0x8a,0x6d,0x4a,0x74,0x3b,0x46,0xc3,0xa7,0x64,0x9e,0x44,0xc7,0x89,0x55,0xe4,0x9d,0x81,0x55,0x00,0x95,0x49,0xc4,0xe2,0xf7,0xa3,0xf6,0xd5,0xba},
@@ -14,6 +17,9 @@ char fp_header[] = {0x46, 0x50, 0x4c, 0x59, 0x03, 0x01, 0x04, 0x00, 0x00, 0x00, 
 
 struct fairplay_s {
     logger_t *logger;
+    int awaiting_handshake;
+    int allow_v2;
+    fairplay_v2_t *v2;          /* the current exchange, when it is version 2 */
 
     unsigned char keymsg[164];
     unsigned int keymsglen;
@@ -33,12 +39,41 @@ fairplay_init(logger_t *logger)
     return fp;
 }
 
+void
+fairplay_allow_v2(fairplay_t *fp, int allow)
+{
+    fp->allow_v2 = allow;
+}
+
+void
+fairplay_reset(fairplay_t *fp)
+{
+    fp->awaiting_handshake = 0;
+    fp->keymsglen = 0;
+    OPENSSL_cleanse(fp->keymsg, sizeof(fp->keymsg));
+    fairplay_v2_destroy(fp->v2);
+    fp->v2 = NULL;
+}
+
 int
 fairplay_setup(fairplay_t *fp, const unsigned char req[16], unsigned char res[142])
 {
-    int mode;
+    unsigned mode;
 
     assert(fp);
+    fairplay_reset(fp);
+
+    if (req[4] == 0x02 && fp->allow_v2) {
+        fp->v2 = fairplay_v2_init();
+        if (!fp->v2) return FAIRPLAY_INTERNAL;
+        int ret = fairplay_v2_setup(fp->v2, req, res);
+        if (ret) {
+            fairplay_reset(fp);
+            return ret == FAIRPLAY_V2_INVALID ? -1 : FAIRPLAY_INTERNAL;
+        }
+        fp->awaiting_handshake = 1;
+        return 0;
+    }
 
     if (req[4] != 0x03) {
         /* Unsupported fairplay version */
@@ -46,8 +81,10 @@ fairplay_setup(fairplay_t *fp, const unsigned char req[16], unsigned char res[14
     }
 
     mode = req[14];
+    if (mode >= sizeof(reply_message) / sizeof(reply_message[0]))
+        return -1;
     memcpy(res, reply_message[mode], 142);
-    fp->keymsglen = 0;
+    fp->awaiting_handshake = 1;
     return 0;
 }
 
@@ -56,11 +93,21 @@ fairplay_handshake(fairplay_t *fp, const unsigned char req[164], unsigned char r
 {
     assert(fp);
 
-    if (req[4] != 0x03) {
-        /* Unsupported fairplay version */
-        return -1;
+    /* The second message must follow a first one of the same version. */
+    if (!fp->awaiting_handshake || req[4] != (fp->v2 ? 0x02 : 0x03)) {
+        fairplay_reset(fp);
+        return FAIRPLAY_OUT_OF_SEQUENCE;
     }
 
+    fp->awaiting_handshake = 0;
+    if (fp->v2) {
+        int ret = fairplay_v2_handshake(fp->v2, req, res);
+        if (ret) {
+            fairplay_reset(fp);
+            return ret == FAIRPLAY_V2_INVALID ? -1 : FAIRPLAY_INTERNAL;
+        }
+        return 0;
+    }
     memcpy(fp->keymsg, req, 164);
     fp->keymsglen = 164;
 
@@ -72,6 +119,9 @@ fairplay_handshake(fairplay_t *fp, const unsigned char req[164], unsigned char r
 int
 fairplay_decrypt(fairplay_t *fp, const unsigned char input[72], unsigned char output[16])
 {
+    if (fp->v2) {
+        return fairplay_v2_decrypt_key(fp->v2, input, output);
+    }
     if (fp->keymsglen != 164) {
         return -1;
     }
@@ -83,5 +133,7 @@ fairplay_decrypt(fairplay_t *fp, const unsigned char input[72], unsigned char ou
 void
 fairplay_destroy(fairplay_t *fp)
 {
+    if (!fp) return;
+    fairplay_reset(fp);
     free(fp);
 }

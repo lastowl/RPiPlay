@@ -26,11 +26,19 @@
 
 typedef struct raop_rtp_s raop_rtp_t;
 
+/* ecdh_secret is NULL for classic RAOP, which uses aeskey directly. */
 raop_rtp_t *raop_rtp_init(logger_t *logger, raop_callbacks_t *callbacks, raop_ntp_t *ntp, const unsigned char *remote, int remotelen,
                           const unsigned char *aeskey, const unsigned char *aesiv, const unsigned char *ecdh_secret);
 
 void raop_rtp_start_audio(raop_rtp_t *raop_rtp, int use_udp, unsigned short control_rport,
                           unsigned short *control_lport, unsigned short *data_lport);
+/* Before start: specify ALAC sample rate and samples per frame, or 0,0 for AAC. */
+void raop_rtp_set_classic_format(raop_rtp_t *raop_rtp, int codec, int encrypted);
+void raop_rtp_set_music_format(raop_rtp_t *raop_rtp, unsigned rate, unsigned spf, unsigned bits,
+                               struct music_remote *remote);
+void raop_rtp_set_live_format(raop_rtp_t *raop_rtp, unsigned number, unsigned spf,
+                              struct music_remote *remote, int music);
+void raop_rtp_set_audio_chacha_key(raop_rtp_t *raop_rtp, const unsigned char key[32], const unsigned char *shared);
 
 void raop_rtp_set_volume(raop_rtp_t *raop_rtp, float volume);
 void raop_rtp_set_metadata(raop_rtp_t *raop_rtp, const char *data, int datalen);

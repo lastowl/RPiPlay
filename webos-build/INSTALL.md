@@ -2,14 +2,25 @@
 
 AirPlay mirroring on your LG TV — no Apple TV, no Raspberry Pi.
 
-**Tested on:** LG 49UF850V (webOS 2.2.3). Should work on other rooted webOS
-2.x TVs. See [Compatibility](#compatibility) for other versions.
+**Choose a package before installing.** These results apply to the LG
+49UF850V-ZB running webOS 2.2.3. Other models may differ.
 
-**Before installing, read [SAFETY.md](SAFETY.md):** it lists everything the
-install changes on the TV (including a root ssh server and a patch to the
-dev-mode boot script) and how to undo each item.
+- **Stable 1.4.0** does AirPlay 1 mirroring, with or without root. For an
+  unrooted TV, go directly to [Developer Mode](#without-root-developer-mode-only).
+- **Beta 1.5.40** needs root. It adds AirPlay 2 music, playing in step with
+  other speakers, video links and larger mirroring.
 
-## What you need
+Both use the app ID `com.rpiplay.airplay`, so installing one replaces the
+other.
+
+**Access.** Settings in `/media/developer/persist/rpiplay.conf` win over those
+made in the app. The app marks them `(root)` and locks them. If password access
+is chosen without a valid password, the TV shows a PIN instead.
+
+Read [SAFETY.md](SAFETY.md) before using the root installer. It describes
+the SSH server, boot script changes and how to undo them.
+
+## What you need for the root installer
 
 - A rooted LG webOS TV with SSH access
 - A Mac or Linux machine on the same network (for building and deploying)
@@ -18,8 +29,8 @@ dev-mode boot script) and how to undo each item.
 ### Rooting your TV
 
 For webOS 2.x TVs, see
-[lg-webos2-root](https://github.com/lastowl/lg-webos2-root) — persistent root
-via CVE-2014-3153, tested on the 49UF850V.
+[lg-webos2-root](https://github.com/lastowl/lg-webos2-root), tested on the
+49UF850V.
 
 For webOS 3.5-4.x, see [RootMyTV](https://rootmy.tv) /
 [DejaVuln](https://github.com/throwaway96/dejavuln-autoroot).
@@ -52,7 +63,7 @@ network name. Open Control Centre, tap Screen Mirroring, and select it.
 If you only want to run it (no Docker, no building): download
 `com.rpiplay.airplay_<version>_all.ipk` from the
 [releases page](https://github.com/lastowl/RPiPlay/releases) (or build your
-own with `./webos-build/build.sh && ./webos-build/package-app.sh`) and run:
+own, see [building the beta](#building-the-beta)) and run:
 
 ```sh
 ./webos-build/install-ipk.sh com.rpiplay.airplay_<version>_all.ipk 192.168.50.99
@@ -63,38 +74,65 @@ manager, makes them executable, sets up autostart at boot and starts
 RPiPlay right away. It needs the same root SSH access and key as above
 (different key: pass it as a third argument).
 
+### Going back to 1.4.0
+
+Remove the beta as described in [SAFETY.md](SAFETY.md), then install the 1.4.0
+`.ipk` with the command above.
+
+## Building the beta
+
+Run these from the repository, in this order. The first step makes the Docker
+image and takes about 10 minutes. The others download FFmpeg, Opus, popt and
+Shairport Sync, and check each against a fixed SHA-256.
+
+```sh
+docker build -t rpiplay-webos-builder webos-build
+./webos-build/build-media.sh
+./webos-build/buffered_alac_build.sh
+./webos-build/build-classic.sh
+RPIPLAY_PACKAGE_INTEGRATED=1 ./webos-build/build.sh
+RPIPLAY_PACKAGE_INTEGRATED=1 ./webos-build/package-app.sh
+```
+
+The package lands in `webos-build/output/integrated/`.
+
 ## Without root (Developer Mode only)
 
-The same package runs on a TV that is only in LG's Developer Mode, with no
-root and no changes outside the app:
+Use **stable 1.4.0** for AirPlay 1 mirroring. Skip the root installation
+script and boot setup.
 
-1. Install `com.rpiplay.airplay_<version>_all.ipk` the way you install any
-   dev-mode app, e.g. with the webOS SDK:
-   `ares-install --device <your-tv> com.rpiplay.airplay_<version>_all.ipk`.
-2. Open **RPiPlay AirPlay Mirror** from the TV's apps. It says "AirPlay is on as
-   "LG TV"" and the TV appears in Screen Mirroring on your iPhone.
-3. Press Back or Home: AirPlay stays on until the TV is switched off. After
-   switching the TV on, open the app once more.
+1. Install the stable package using your Developer Mode installer or the SDK.
 
-How it works: the app's JS service runs the bundled RPiPlay as the
-dev-mode user and makes its system calls for it (show and close the player,
-volume, mute), since an app's own processes can't. Differences from a
-rooted install:
+   ```sh
+   ares-install --device <your-tv> com.rpiplay.airplay_1.4.0_all.ipk
+   ```
 
-- No start at boot: Developer Mode has no way to start an app by itself.
-- The AirPlay name is "LG TV": reading the TV's own network name needs root.
-- Developer Mode's session still expires unless you extend it in LG's
-  Developer Mode app, and LG removes dev-mode apps when it does.
+2. Open **RPiPlay AirPlay Mirror** and select **LG TV** in Screen Mirroring
+   on the iPhone.
+3. Press Back or Home to leave the app. The receiver stays available until
+   the TV powers off. Reopen the app after the next power-on.
 
-On a rooted TV the service sees the boot chain's RPiPlay and starts nothing,
-so opening the app never makes the TV appear twice.
+Renew the session in LG’s Developer Mode app before it expires. LG removes
+Developer Mode apps when the session expires.
+
+The app cannot start with the TV, read the TV's own name or turn the screen off
+without root. AirPlay 2 music needs network ports 319 and 320, which webOS does
+not let ordinary apps open.
+
+On a rooted TV the app service detects the existing receiver and avoids
+starting a second copy.
 
 ### From the Homebrew Channel
 
 In the Homebrew Channel's settings, add the repository
 `https://lastowl.github.io/RPiPlay/apps.json` (the capitals in `RPiPlay`
 matter: lowercase gives "404"), then install **RPiPlay AirPlay Mirror**. Selecting
-a repository in that settings list removes it. It runs as above: open it once after switching the TV on.
+a repository in that settings list removes it.
+
+This installs **1.4.0**. Open the app once after switching the TV on, as above.
+To get the 1.5 beta or to start with the TV, use
+[install-ipk.sh](#install-the-prebuilt-package) instead: the Channel installs
+the app but not the boot script. Restart the TV once after installing.
 
 Tested on the 49UF850V (webOS 2.2.3) with Homebrew Channel 0.8.0: the
 Channel installs, its service runs as root after its `elevate-service`, and
@@ -114,7 +152,7 @@ cp /media/developer/persist/root_authorized_keys /home/root/.ssh/authorized_keys
 chmod 600 /home/root/.ssh/authorized_keys
 ```
 
-Releasing: after a release is published, regenerate the repository from the
+Releasing: betas stay off the Channel. After a stable release is published, regenerate the repository from the
 release's own `.ipk` (its size and SHA-256 go in the manifest) with
 `webos-build/hbc-repo.py <ipk> <dir>` and commit the result to the
 `gh-pages` branch.
@@ -222,6 +260,93 @@ reads the TV's name for AirPlay discovery.
 
 ## Usage
 
+### Music controls (1.5)
+
+Choose Hybrid for a single TV entry in the Mac Music app's AirPlay picker.
+In AirPlay 1 mode, use the [separate Music entry](#optional-airplay-1-music-speaker)
+if the main TV entry fails to start audio.
+With Spotify Desktop, keep Spotify on This computer and select the TV
+in macOS System Settings → Sound → Output. The Magic Remote pointer can
+click Previous, Rewind, Play/Pause, Forward or Next on the music screen.
+Clicking the cover or title also controls playback.
+
+Use OK to play or pause. Left and right request a seek in the current
+track. Up and down change tracks. Seek distance depends on the sender.
+Use the sender's timeline for precise positioning or if a seek does
+nothing. If there is no return channel the screen directs you to the
+sending device. AirPlay 1 can also control a compatible sender via DACP.
+If the screen shows System audio, elapsed time is an estimate.
+
+### Optional AirPlay 1 music speaker
+
+**Separate AirPlay 1 music speaker** adds an audio-only destination, off by default. It accepts playback from
+anyone on the network. Use it only on a trusted network. A PIN or password
+disables it.
+
+1. In the receiver settings, choose **Hybrid** or **AirPlay 1** for
+   **AirPlay mode** and **Anyone on the network** for access.
+2. Turn on **Separate AirPlay 1 music speaker**. Changing this setting
+   restarts AirPlay and interrupts active playback.
+3. In Music on the Mac, select only the entry ending in **Music**.
+   For example, a TV called **Living Room** adds **Living Room Music**.
+   Use the sender for playback controls. Keep using **Living Room**
+   for photos, mirroring, video and AirPlay 2 in Hybrid.
+
+The speaker requires the default `mirror` profile. The root configuration
+can force the setting with `classic=0` or `classic=1`. Access, profile
+and AirPlay mode restrictions still apply.
+
+### Music recovery
+
+Leave **Music output** on **Auto**. On rooted 49UF850V and 49UF850V-ZB sets it
+plays through OpenMAX, which takes 24-bit sound and keeps steady time with other
+speakers. Other sets start with PulseAudio. If the output fails or stops taking
+music, Auto switches to the other one, at most once per session. You may hear a
+gap while playback catches up. Your choice stays after a restart.
+
+The delay of the TV's own speakers is corrected. For a soundbar, put the extra
+delay in milliseconds (0 to 500) in `/media/developer/persist/audio-delay`.
+
+### Screen mirroring quality
+
+Open RPiPlay on the TV while idle. Select **Mirroring quality** and press
+**OK** to cycle through the choices. Allow a few seconds for the receiver
+to restart before reconnecting. The phone chooses the actual encoded
+size and may use a smaller image to preserve its aspect ratio.
+
+| Menu choice | Receiver offer | Configuration value |
+| --- | --- | --- |
+| Auto | Balanced on the tested 49UF850V or 49UF850V-ZB with AirPlay 2 or Hybrid, otherwise Standard | `auto` |
+| Standard | 1080p60 H.264 | `hd60` |
+| Balanced | 1440p60 with HEVC available | `qhd60` |
+| Wide | 3168×1782 at 60 fps with HEVC available. Tested at 3168×1458 in iPhone landscape without timing changes or a Mac helper | `fit60` |
+| High resolution, HEVC | 4K30 HEVC with AirPlay 2 or Hybrid | `hevc30` |
+| High resolution, H.264 | 4K30 H.264 | `uhd30` |
+| Experimental | 4K60 with HEVC available. Can produce coloured bands on the 49UF850V | `hevc60` |
+| Adaptive | Experimental 4K60 HEVC offer with timing adjustments on 49UF850V-ZB | `adaptive` |
+
+Adaptive requires AirPlay 2 or Hybrid on this exact model. Other combinations
+use Auto. For matching 60 fps HEVC streams, it changes decoder timing metadata
+for 3200×1474 (59), 3456×1590 (51) and 3840×1768 (42). Frame timestamps and
+encoded pictures stay intact. Other streams pass through unchanged. If the
+picture breaks up after rotation, return to Auto and reconnect.
+
+Auto queries the TV model at startup. It uses previously measured results
+and does not benchmark the decoder. An unavailable model query falls
+back to Standard. AirPlay 1 falls back to Standard for HEVC choices.
+
+In Auto, an LG playback error 100 during active HEVC mirroring switches
+the next connection to 1080p60 H.264 after the player closes. Restarting
+the receiver re-evaluates the model. Manual choices and temporary probes
+do not trigger the fallback. A scrambled picture without a decoder error
+cannot trigger it either. Select Standard manually in that case.
+
+For rooted installations, `quality` in `/media/developer/persist/rpiplay.conf`
+overrides the app preference. The supervisor passes the validated value
+as `RPIPLAY_MIRROR_QUALITY`. Install the app page, service, supervisor
+and receiver together. A binary-only test deployment cannot upgrade
+the settings path on its own.
+
 ### Basic
 
 ```sh
@@ -279,7 +404,9 @@ path using StarfishMediaAPIs (direct H.264 feed) is planned — see
 On webOS 2 installing or updating any app that has a background service
 (this one, the Homebrew Channel) makes the system reload its permissions,
 which leaves LG's video player stuck until the TV restarts: mirroring
-connects but the screen stays black. Restart the TV once after installing.
+connects but the screen stays black. `install-ipk.sh` restarts the TV for
+you and waits for the receiver to come back (`--no-reboot` skips that).
+If you install any other way, restart the TV once yourself.
 If you forget, the app says so when you mirror and, on a rooted TV, offers
 to restart it with OK.
 
@@ -287,11 +414,9 @@ to restart it with OK.
 
 - **[danlflh/uxplay-webos](https://github.com/danlflh/uxplay-webos)** — an
   AirPlay **2** receiver for rooted webOS TVs (3.9+), built on UxPlay: PIN
-  pairing, native app, direct hardware-decoder feed. If you want AirPlay 2
-  or your TV runs webOS 3.5+, that is the one to use; ours focuses
-  on older sets (tested on webOS 2.2) with AirPlay 1 mirroring, 1080p,
-  measured low latency and boot autostart. The two projects are complementary
-  — worth a star.
+  pairing, native app, direct hardware-decoder feed. This fork targets the
+  older 49UF850V on webOS 2.2, with AirPlay 1 mirroring in 1.4.0 and AirPlay 2
+  in the 1.5 beta.
 
 ## Technical documentation
 

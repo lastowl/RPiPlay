@@ -48,6 +48,8 @@ typedef struct audio_renderer_s audio_renderer_t;
 typedef struct audio_renderer_funcs_s {
     void (*start)(audio_renderer_t *renderer);
     void (*render_buffer)(audio_renderer_t *renderer, raop_ntp_t *ntp, unsigned char *data, int data_len, uint64_t pts);
+    /* Optional. What the next buffer holds, from live_format.h. */
+    void (*set_format)(audio_renderer_t *renderer, unsigned format, unsigned spf);
     void (*set_volume)(audio_renderer_t *renderer, float volume);
     void (*flush)(audio_renderer_t *renderer);
     void (*destroy)(audio_renderer_t *renderer);

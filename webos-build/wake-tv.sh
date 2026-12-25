@@ -7,15 +7,24 @@
 # UDP 9/7; broadcasts from the LAN are enough (no router config needed).
 # Verified on the 49UF850V: reachable again ~15-30 s after the packet.
 #
-# Usage: ./wake-tv.sh [tv-ip] [mac]        (defaults: this TV)
+# Usage: ./wake-tv.sh [tv-ip] [mac]
 #        ./wake-tv.sh [tv-ip] [mac] --wait   also wait until ssh answers
+#
+# Without a MAC it uses $TV_MAC, then the one install-ipk.sh saved for that
+# address in ~/.config/rpiplay, then this computer's ARP table.
 set -e
 
-TV="${1:-192.168.50.99}"
-MAC="${2:-e8:5b:5b:99:32:14}"
+TV="${1:-192.168.1.50}"
+MAC="${2:-}"
 WAIT=0
 for a in "$@"; do [ "$a" = "--wait" ] && WAIT=1; done
-case "$MAC" in *[!0-9a-fA-F:]*) MAC=e8:5b:5b:99:32:14 ;; esac
+is_mac() { echo "$1" | grep -Eqi '^([0-9a-f]{2}:){5}[0-9a-f]{2}$'; }
+is_mac "$MAC" || MAC=${TV_MAC:-}
+is_mac "$MAC" || MAC=$(cat "$HOME/.config/rpiplay/mac-$TV" 2>/dev/null || true)
+# macOS drops leading zeros (1:2:3:...), so pad each part
+is_mac "$MAC" || MAC=$(arp -n "$TV" 2>/dev/null | grep -Eoi '([0-9a-f]{1,2}:){5}[0-9a-f]{1,2}' | head -1 |
+    awk -F: '{for (i = 1; i <= NF; i++) printf "%s%s", (length($i) < 2 ? "0" $i : $i), (i < NF ? ":" : "\n")}')
+is_mac "$MAC" || { echo "no MAC address known for $TV; usage: $0 <tv-ip> <mac>" >&2; exit 1; }
 
 python3 - "$MAC" "$TV" <<'PY'
 import socket, binascii, sys, time

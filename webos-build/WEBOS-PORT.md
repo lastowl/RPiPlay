@@ -51,9 +51,9 @@ the compositor. Hooking into that orchestration from outside is fragile and
 version-specific.
 
 The Miracast path sidesteps all of this: the web app is a regular foreground
-window with `"transparent": true` in appinfo.json, and the TV's own media
-pipeline handles everything below it. It works because LG already solved the
-display-stack problem for Miracast.
+window with transparent CSS during video playback. The current appinfo.json
+does not declare a transparent flag. The TV's managed media pipeline handles
+the display path. See the video-plane comparison.
 
 ---
 
@@ -407,9 +407,11 @@ GStreamer 1.2.4's tsdemux pushes a PES buffer when either:
 
 mpegtsmux writes video PES packets with `length = 0` (unbounded), so tsdemux
 always waits for the next frame. Mirrored frames are 3-16 KB, well below the
-64 KB a PES length could state. Writing our own TS muxer with actual PES lengths
-would remove one frame period (~33 ms at 30 fps) of delay. This is also what the
-single IDR after a rotation needs to display immediately.
+64 KB a PES length could state. The default
+transport (RPIPLAY_FAST_TS=0 turns it off) supplies exact lengths for AVC and HEVC
+pictures up to 65527 bytes. The [demuxer comparison](LATENCY-MEASUREMENTS.md#2026-12-18--mirroring-transport-on-the-managed-player)
+verified immediate release of the final fitting picture before EOS.
+Large keyframes may still need another packet start.
 
 ### TV processing
 
@@ -459,7 +461,11 @@ is essential.**
 
 ### Developer mode
 
-Native binaries run via:
+On the 49UF850V-ZB, use an installed native ARM package and launch it
+through the app manager. This yielded a confirmed registration and
+successful Starfish client startup.
+The lab used root SSH to observe the test. Running the binary directly
+in the developer sandbox below gave different registration results.
 ```
 /usr/bin/jailer -t native_devmode -i <id> -p <appdir> <binary>
 ```
@@ -479,8 +485,11 @@ directly into LG's player library:
   (see `github.com/webosbrew/samples`, `media/smp`)
 - **LGNC** (`liblgncopenapi`): alternative on webOS 1-4
 
-This eliminates the MPEG-TS/RTP/UDP layer, the web app, luna-send, and the TV's
-GStreamer entirely. It's a direct H.264 → hardware decoder path.
+Raw Feed avoids MPEG-TS, RTP and UDP. On the 49UF850V-ZB, Starfish
+uses GStreamer appsrc and selects decoder and sink factories by rank
+and capabilities. Registration and display ownership remain separate
+requirements. See the player factory analysis
+for the sample dimension patch and the limits of the low latency flags.
 
 ### Toolchain
 
@@ -509,10 +518,12 @@ root daemon as an HBChannel app.
 
 ### Proposed migration path
 
-1. Prove the StarfishMediaAPIs direct-feed player on this TV from dev mode
-   (webosbrew's `smp` sample)
-2. If it works, make RPiPlay a native app with that output; keep Miracast as
-   the rooted fallback
+1. Direct playback confirmed on the 49UF850V-ZB
+   using a native developer package and a compiled test clip. The library's
+   event table differs from the SDK. Measure actual renderer dimensions
+   separately from the source resolution reported by Starfish.
+2. Test live input from RPiPlay as a separate native backend. Keep
+   Miracast as the default while latency and stability remain open.
 3. Switch to the webosbrew toolchain
 4. Volume via the WebSocket API
 

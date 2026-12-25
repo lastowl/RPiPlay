@@ -18,11 +18,15 @@
 #include <assert.h>
 #include <errno.h>
 #include <stdbool.h>
+#include <time.h>
 
 #include "raop_rtp.h"
+#include "live_format.h"
 #include "raop.h"
+#include "raop_classic.h"
 #include "raop_buffer.h"
 #include "netutils.h"
+#include "netaddr.h"
 #include "compat.h"
 #include "logger.h"
 #include "byteutils.h"
@@ -30,6 +34,7 @@
 #include "stream.h"
 
 #define NO_FLUSH (-42)
+#define MAX_RTP_COVERART_SIZE (4 * 1024 * 1024)
 
 #define RAOP_RTP_SAMPLE_RATE (44100.0 / 1000000.0)
 #define RAOP_RTP_SYNC_DATA_COUNT 8
@@ -42,10 +47,16 @@ typedef struct raop_rtp_sync_data_s {
 struct raop_rtp_s {
     logger_t *logger;
     raop_callbacks_t callbacks;
+    unsigned music_rate, music_spf, music_bits;
+    unsigned packets, repeats;  /* audio thread only */
+    int music_codec;            /* RAOP_MUSIC_*, ALAC unless classic audio says otherwise */ /* immutable from start through join */
+    struct music_remote *music_remote;
+    int classic;                /* ANNOUNCE session: audio is sent well ahead */
 
     // Time and sync
     raop_ntp_t *ntp;
     double rtp_sync_scale;
+    unsigned live_format, live_spf;     /* for audio_process, see live_format.h */
     int64_t rtp_sync_offset;
     raop_rtp_sync_data_t sync_data[RAOP_RTP_SYNC_DATA_COUNT];
     int sync_data_index;
@@ -76,6 +87,7 @@ struct raop_rtp_s {
     int metadata_len;
     unsigned char *coverart;
     int coverart_len;
+    int coverart_changed;
     char *dacp_id;
     char *active_remote_header;
     unsigned int progress_start;
@@ -107,28 +119,11 @@ struct raop_rtp_s {
 static int
 raop_rtp_parse_remote(raop_rtp_t *raop_rtp, const unsigned char *remote, int remotelen)
 {
-    char current[25];
-    int family;
-    int ret;
+    char address[NETADDR_TEXT];
     assert(raop_rtp);
-    if (remotelen == 4) {
-        family = AF_INET;
-    } else if (remotelen == 16) {
-        family = AF_INET6;
-    } else {
-        return -1;
-    }
-    memset(current, 0, sizeof(current));
-    sprintf(current, "%d.%d.%d.%d", remote[0], remote[1], remote[2], remote[3]);
-    logger_log(raop_rtp->logger, LOGGER_DEBUG, "raop_rtp parse remote ip = %s", current);
-    ret = netutils_parse_address(family, current,
-                                 &raop_rtp->remote_saddr,
-                                 sizeof(raop_rtp->remote_saddr));
-    if (ret < 0) {
-        return -1;
-    }
-    raop_rtp->remote_saddr_len = ret;
-    return 0;
+    logger_log(raop_rtp->logger, LOGGER_DEBUG, "raop_rtp remote ip = %s", netaddr_text(remote, remotelen, address));
+    raop_rtp->remote_saddr_len = netaddr_sockaddr(&raop_rtp->remote_saddr, remote, remotelen, 0);
+    return raop_rtp->remote_saddr_len ? 0 : -1;
 }
 
 raop_rtp_t *
@@ -146,9 +141,12 @@ raop_rtp_init(logger_t *logger, raop_callbacks_t *callbacks, raop_ntp_t *ntp, co
     }
     raop_rtp->logger = logger;
     raop_rtp->ntp = ntp;
+    raop_rtp->classic = ecdh_secret == NULL;
 
     raop_rtp->rtp_sync_offset = 0;
     raop_rtp->rtp_sync_scale = RAOP_RTP_SAMPLE_RATE;
+    raop_rtp->live_format = LIVE_MIRROR;
+    raop_rtp->live_spf = 480;
     raop_rtp->sync_data_index = 0;
     for (int i = 0; i < RAOP_RTP_SYNC_DATA_COUNT; ++i) {
         raop_rtp->sync_data[i].ntp_time = 0;
@@ -239,6 +237,14 @@ raop_rtp_init_sockets(raop_rtp_t *raop_rtp, int use_ipv6, int use_udp)
         goto sockets_cleanup;
     }
 
+    /* Two seconds of uncompressed sound can arrive at once: 500 KB, and the
+     * kernel counts more than that. Only root may pass its usual limit. */
+    int space = 1 << 20;
+#ifdef SO_RCVBUFFORCE
+    if (setsockopt(dsock, SOL_SOCKET, SO_RCVBUFFORCE, &space, sizeof(space)))
+#endif
+        setsockopt(dsock, SOL_SOCKET, SO_RCVBUF, (const char *) &space, sizeof(space));
+
     /* Set socket descriptors */
     raop_rtp->csock = csock;
     raop_rtp->dsock = dsock;
@@ -255,7 +261,7 @@ raop_rtp_init_sockets(raop_rtp_t *raop_rtp, int use_ipv6, int use_udp)
 }
 
 static int
-raop_rtp_process_events(raop_rtp_t *raop_rtp, void *cb_data)
+raop_rtp_process_events(raop_rtp_t *raop_rtp, void *music)
 {
     int flush;
     float volume;
@@ -264,6 +270,7 @@ raop_rtp_process_events(raop_rtp_t *raop_rtp, void *cb_data)
     int metadata_len;
     unsigned char *coverart;
     int coverart_len;
+    int coverart_changed;
     char *dacp_id;
     char *active_remote_header;
     unsigned int progress_start;
@@ -295,6 +302,8 @@ raop_rtp_process_events(raop_rtp_t *raop_rtp, void *cb_data)
     raop_rtp->metadata_len = 0;
 
     /* Read the coverart */
+    coverart_changed = raop_rtp->coverart_changed;
+    raop_rtp->coverart_changed = 0;
     coverart = raop_rtp->coverart;
     coverart_len = raop_rtp->coverart_len;
     raop_rtp->coverart = NULL;
@@ -317,7 +326,6 @@ raop_rtp_process_events(raop_rtp_t *raop_rtp, void *cb_data)
 
     /* Call set_volume callback if changed */
     if (volume_changed) {
-        raop_buffer_flush(raop_rtp->buffer, flush);
         if (raop_rtp->callbacks.audio_set_volume) {
             raop_rtp->callbacks.audio_set_volume(raop_rtp->callbacks.cls, volume);
         }
@@ -325,12 +333,18 @@ raop_rtp_process_events(raop_rtp_t *raop_rtp, void *cb_data)
 
     /* Handle flush if requested */
     if (flush != NO_FLUSH) {
-        if (raop_rtp->callbacks.audio_flush) {
+        raop_buffer_flush(raop_rtp->buffer, flush);
+        if (music) {
+            raop_rtp->callbacks.music_flush(music);
+        } else if (!raop_rtp->music_rate && raop_rtp->callbacks.audio_flush) {
             raop_rtp->callbacks.audio_flush(raop_rtp->callbacks.cls);
         }
     }
 
     if (metadata != NULL) {
+        if (music && raop_rtp->callbacks.music_metadata) {
+            raop_rtp->callbacks.music_metadata(music, metadata, (size_t)metadata_len);
+        }
         if (raop_rtp->callbacks.audio_set_metadata) {
             raop_rtp->callbacks.audio_set_metadata(raop_rtp->callbacks.cls, metadata, metadata_len);
         }
@@ -338,8 +352,11 @@ raop_rtp_process_events(raop_rtp_t *raop_rtp, void *cb_data)
         metadata = NULL;
     }
 
-    if (coverart != NULL) {
-        if (raop_rtp->callbacks.audio_set_coverart) {
+    if (coverart_changed) {
+        if (music && raop_rtp->callbacks.music_coverart) {
+            raop_rtp->callbacks.music_coverart(music, coverart, (size_t)coverart_len);
+        }
+        if (coverart && raop_rtp->callbacks.audio_set_coverart) {
             raop_rtp->callbacks.audio_set_coverart(raop_rtp->callbacks.cls, coverart, coverart_len);
         }
         free(coverart);
@@ -356,6 +373,10 @@ raop_rtp_process_events(raop_rtp_t *raop_rtp, void *cb_data)
     }
 
     if (progress_changed) {
+        if (music && raop_rtp->callbacks.music_progress) {
+            const uint32_t ticks[3] = { progress_start, progress_curr, progress_end };
+            raop_rtp->callbacks.music_progress(music, ticks);
+        }
         if (raop_rtp->callbacks.audio_set_progress) {
             raop_rtp->callbacks.audio_set_progress(raop_rtp->callbacks.cls, progress_start, progress_curr, progress_end);
         }
@@ -387,15 +408,99 @@ uint64_t raop_rtp_convert_rtp_time(raop_rtp_t *raop_rtp, uint32_t rtp_time) {
     return (uint64_t) (((double) rtp_time) / raop_rtp->rtp_sync_scale) - raop_rtp->rtp_sync_offset;
 }
 
+/* The sender's schedule for classic music. False if the thread should end. */
+static bool
+raop_rtp_music_sync(raop_rtp_t *rtp, void *music, uint32_t rtp_time, uint64_t local_us)
+{
+    if (!music || !rtp->classic || !rtp->callbacks.music_clock || !rtp->ntp ||
+        !raop_ntp_synced(rtp->ntp)) return true;
+    /* The sender syncs right after a FLUSH was answered. Forget the old
+     * schedule first, not the new one. */
+    if (raop_rtp_process_events(rtp, music)) return false;
+    /* The sender stamps a sync as it sends it. Otherwise its clock is not the
+     * one it answers timing requests with. */
+    int64_t ahead = (int64_t)(local_us - raop_ntp_get_local_time(rtp->ntp));
+    struct timespec now;
+    if (ahead > 1000000 || ahead < -1000000 || clock_gettime(CLOCK_MONOTONIC, &now)) return true;
+    rtp->callbacks.music_clock(music, rtp_time,
+        (int64_t)now.tv_sec*1000000000 + now.tv_nsec + ahead*1000);
+    return true;
+}
+
+/* Both regular and retransmitted packets pass through the same decrypt and
+ * sequence checks. Callbacks borrow the resulting payload until they return. */
+static void
+raop_rtp_receive_audio(raop_rtp_t *rtp, void *music, unsigned char *packet,
+                       int length, unsigned *rejected)
+{
+    int timed = music && rtp->classic && rtp->callbacks.music_packet_at;
+    int queued = -1;
+    if (length >= 12) {
+        uint32_t rtp_time = byteutils_get_int_be(packet, 4);
+        queued = raop_buffer_enqueue(rtp->buffer, packet, length,
+            timed ? rtp_time : raop_rtp_convert_rtp_time(rtp, rtp_time), 1);
+    }
+    rtp->packets++;
+    if (!queued) rtp->repeats++;        /* a copy, or too late to use */
+    if (queued < 0) {
+        ++*rejected;
+        if (*rejected == 1 || *rejected % 256 == 0)
+            logger_log(rtp->logger, LOGGER_WARNING,
+                       "raop_rtp dropped invalid audio packet (length=%d, rejected=%u)",
+                       length, *rejected);
+        return;
+    }
+
+    int no_resend = (rtp->control_rport == 0);
+    void *payload;
+    unsigned int size;
+    uint64_t timestamp;
+    while ((payload = raop_buffer_dequeue(rtp->buffer, &size, &timestamp, no_resend))) {
+        if (timed && size) {
+            rtp->callbacks.music_packet_at(music, payload, size, (uint32_t)timestamp);
+        } else if (music && size) {
+            rtp->callbacks.music_packet(music, payload, size);
+        } else if (size && !rtp->music_rate && rtp->callbacks.audio_process) {
+            aac_decode_struct aac_data;
+            aac_data.data_len = size;
+            aac_data.data = payload;
+            aac_data.pts = timestamp;
+            aac_data.format = rtp->live_format;
+            aac_data.spf = rtp->live_spf;
+            rtp->callbacks.audio_process(rtp->callbacks.cls, rtp->ntp, &aac_data);
+        }
+        free(payload);
+    }
+    if (!no_resend)
+        raop_buffer_handle_resends(rtp->buffer, raop_rtp_resend_callback, rtp);
+}
+
 static THREAD_RETVAL
 raop_rtp_thread_udp(void *arg)
 {
     raop_rtp_t *raop_rtp = arg;
     unsigned char packet[RAOP_PACKET_LEN];
-    unsigned int packetlen;
+    int packetlen;
     struct sockaddr_storage saddr;
     socklen_t saddrlen;
     assert(raop_rtp);
+
+    unsigned rejected = 0;
+    void *music = NULL;
+    raop_callbacks_t *cb = &raop_rtp->callbacks;
+    if (raop_rtp->music_rate) {
+        if (cb->music_open && cb->music_packet && cb->music_tick &&
+            cb->music_flush && cb->music_close)
+            music = cb->music_open(raop_rtp->music_codec, raop_rtp->music_rate,
+                                   raop_rtp->music_spf, raop_rtp->music_bits);
+        if (music && cb->music_bind_remote)
+            cb->music_bind_remote(music, raop_rtp->music_remote);
+        if (music && raop_rtp->classic && cb->music_reserve)
+            cb->music_reserve(music, raop_rtp->music_rate * 7 / 2);   /* 2.25 s, and room for a late start */
+        if (!music)
+            logger_log(raop_rtp->logger, LOGGER_ERR,
+                       "raop_rtp music output unavailable, dropping music");
+    }
 
     while(1) {
         fd_set rfds;
@@ -403,13 +508,14 @@ raop_rtp_thread_udp(void *arg)
         int nfds, ret;
 
         /* Check if we are still running and process callbacks */
-        if (raop_rtp_process_events(raop_rtp, NULL)) {
+        if (raop_rtp_process_events(raop_rtp, music)) {
             break;
         }
 
-        /* Set timeout value to 5ms */
+        /* Keep playout draining between packets, even when the sender pauses. */
+        if (music) cb->music_tick(music);
         tv.tv_sec = 0;
-        tv.tv_usec = 5000;
+        tv.tv_usec = music ? 2000 : 5000;
 
         /* Get the correct nfds value */
         nfds = raop_rtp->csock+1;
@@ -426,6 +532,7 @@ raop_rtp_thread_udp(void *arg)
             /* Timeout happened */
             continue;
         } else if (ret == -1) {
+            if (errno == EINTR) continue;
             logger_log(raop_rtp->logger, LOGGER_ERR, "raop_rtp error in select");
             break;
         }
@@ -435,22 +542,17 @@ raop_rtp_thread_udp(void *arg)
             packetlen = recvfrom(raop_rtp->csock, (char *)packet, sizeof(packet), 0,
                                  (struct sockaddr *)&saddr, &saddrlen);
 
+            if (packetlen < 2) continue;
             memcpy(&raop_rtp->control_saddr, &saddr, saddrlen);
             raop_rtp->control_saddr_len = saddrlen;
             int type_c = packet[1] & ~0x80;
             logger_log(raop_rtp->logger, LOGGER_DEBUG, "raop_rtp type_c 0x%02x, packetlen = %d", type_c, packetlen);
             if (type_c == 0x56) {
-                /* Handle resent data packet */
-                uint32_t rtp_timestamp =  (packet[4 + 4] << 24) | (packet[4 + 5] << 16) | (packet[4 + 6] << 8) | packet[4 + 7];
-                uint64_t ntp_timestamp = raop_rtp_convert_rtp_time(raop_rtp, rtp_timestamp);
-                uint64_t ntp_now = raop_ntp_get_local_time(raop_rtp->ntp);
-                logger_log(raop_rtp->logger, LOGGER_DEBUG, "raop_rtp audio resent: ntp = %llu, now = %llu, latency=%lld, rtp=%u",
-                           ntp_timestamp, ntp_now, ((int64_t) ntp_now) - ((int64_t) ntp_timestamp), rtp_timestamp);
-                int result = raop_buffer_enqueue(raop_rtp->buffer, packet + 4, packetlen - 4, ntp_timestamp, 1);
-                assert(result >= 0);
+                if (packetlen >= 4)
+                    raop_rtp_receive_audio(raop_rtp, music, packet + 4, packetlen - 4, &rejected);
             } else if (type_c == 0x54 && packetlen >= 20) {
                 // The unit for the rtp clock is 1 / sample rate = 1 / 44100
-                uint32_t sync_rtp = byteutils_get_int_be(packet, 4) - 11025;
+                uint32_t sync_rtp = byteutils_get_int_be(packet, 4) - RAOP_CLASSIC_LATENCY;
                 uint64_t sync_ntp_raw = byteutils_get_long_be(packet, 8);
                 uint64_t sync_ntp_remote = raop_ntp_timestamp_to_micro_seconds(sync_ntp_raw, true);
                 uint64_t sync_ntp_local = raop_ntp_convert_remote_time(raop_rtp->ntp, sync_ntp_remote);
@@ -459,55 +561,25 @@ raop_rtp_thread_udp(void *arg)
                 logger_log(raop_rtp->logger, LOGGER_DEBUG, "raop_rtp sync: ntp=%llu, local ntp: %llu, rtp=%u, rtp_next=%u",
                            sync_ntp_remote, sync_ntp_local, sync_rtp, next_rtp);
                 raop_rtp_sync_clock(raop_rtp, sync_rtp, sync_ntp_local);
+                if (!raop_rtp_music_sync(raop_rtp, music, sync_rtp, sync_ntp_local)) break;
             } else {
                 logger_log(raop_rtp->logger, LOGGER_DEBUG, "raop_rtp unknown packet");
             }
         }
 
         if (FD_ISSET(raop_rtp->dsock, &rfds)) {
-            //logger_log(raop_rtp->logger, LOGGER_INFO, "Would have data packet in queue");
-            // Receiving audio data here
             saddrlen = sizeof(saddr);
             packetlen = recvfrom(raop_rtp->dsock, (char *)packet, sizeof(packet), 0,
                                  (struct sockaddr *)&saddr, &saddrlen);
-            // rtp payload type
-            int type_d = packet[1] & ~0x80;
-            //logger_log(raop_rtp->logger, LOGGER_DEBUG, "raop_rtp_thread_udp type_d 0x%02x, packetlen = %d", type_d, packetlen);
-
-            // Len = 16 appears if there is no time
-            if (packetlen >= 12) {
-                int no_resend = (raop_rtp->control_rport == 0);// false
-
-                uint32_t rtp_timestamp =  (packet[4] << 24) | (packet[5] << 16) | (packet[6] << 8) | packet[7];
-                uint64_t ntp_timestamp = raop_rtp_convert_rtp_time(raop_rtp, rtp_timestamp);
-                uint64_t ntp_now = raop_ntp_get_local_time(raop_rtp->ntp);
-                logger_log(raop_rtp->logger, LOGGER_DEBUG, "raop_rtp audio: ntp = %llu, now = %llu, latency=%lld, rtp=%u",
-                           ntp_timestamp, ntp_now, ((int64_t) ntp_now) - ((int64_t) ntp_timestamp), rtp_timestamp);
-
-                int result = raop_buffer_enqueue(raop_rtp->buffer, packet, packetlen, ntp_timestamp, 1);
-                assert(result >= 0);
-
-                // Render continuous buffer entries
-                void *payload = NULL;
-                unsigned int payload_size;
-                uint64_t timestamp;
-                while ((payload = raop_buffer_dequeue(raop_rtp->buffer, &payload_size, &timestamp, no_resend))) {
-                    aac_decode_struct aac_data;
-                    aac_data.data_len = payload_size;
-                    aac_data.data = payload;
-                    aac_data.pts = timestamp;
-                    raop_rtp->callbacks.audio_process(raop_rtp->callbacks.cls, raop_rtp->ntp, &aac_data);
-                    free(payload);
-                }
-
-                /* Handle possible resend requests */
-                if (!no_resend) {
-                    raop_buffer_handle_resends(raop_rtp->buffer, raop_rtp_resend_callback, raop_rtp);
-                }
-            }
-
+            if (packetlen >= 0)
+                raop_rtp_receive_audio(raop_rtp, music, packet, packetlen, &rejected);
         }
     }
+
+    if (music) cb->music_close(music);
+    logger_log(raop_rtp->logger, LOGGER_INFO, "raop_rtp audio packets=%u repeats=%u rejected=%u lost=%u asked=%u",
+               raop_rtp->packets, raop_rtp->repeats, rejected,
+               raop_buffer_lost(raop_rtp->buffer), raop_rtp->control_seqnum);
 
     // Ensure running reflects the actual state
     MUTEX_LOCK(raop_rtp->run_mutex);
@@ -519,7 +591,61 @@ raop_rtp_thread_udp(void *arg)
     return 0;
 }
 
+void
+raop_rtp_set_music_format(raop_rtp_t *rtp, unsigned rate, unsigned spf, unsigned bits,
+                          struct music_remote *remote)
+{
+    assert(rtp);
+    MUTEX_LOCK(rtp->run_mutex);
+    if (rtp->joined && !rtp->running) {
+        rtp->music_rate = rate && spf ? rate : 0;
+        rtp->music_spf = rate && spf ? spf : 0;
+        rtp->music_bits = bits;
+        rtp->music_remote = remote;
+        rtp->rtp_sync_scale = rtp->music_rate ? rate / 1000000.0 : RAOP_RTP_SAMPLE_RATE;
+        rtp->live_format = LIVE_MIRROR;
+        rtp->live_spf = 480;
+        if (rtp->music_codec >= RAOP_MUSIC_LIVE) rtp->music_codec = 0;
+    }
+    MUTEX_UNLOCK(rtp->run_mutex);
+}
+
+/* Before starting: any format of live_format.h, to the music player or else
+ * to audio_process, which mixes it into the mirrored picture. */
+void
+raop_rtp_set_live_format(raop_rtp_t *rtp, unsigned number, unsigned spf, struct music_remote *remote, int music)
+{
+    const live_format_t *f = live_format(number);
+    assert(rtp && f);
+    if (!spf) spf = f->spf ? f->spf : 352;
+    raop_rtp_set_music_format(rtp, music ? f->rate : 0, music ? spf : 0, music ? f->bits : 0, remote);
+    MUTEX_LOCK(rtp->run_mutex);
+    if (rtp->joined && !rtp->running) {
+        rtp->live_format = number;
+        rtp->live_spf = spf;
+        rtp->rtp_sync_scale = f->rate / 1000000.0;
+        if (music) rtp->music_codec = RAOP_MUSIC_LIVE + (int)number;
+    }
+    MUTEX_UNLOCK(rtp->run_mutex);
+}
+
+/* Classic RAOP only, before starting: the ANNOUNCE codec and encryption. */
+void
+raop_rtp_set_classic_format(raop_rtp_t *rtp, int codec, int encrypted)
+{
+    assert(rtp);
+    rtp->music_codec = codec;
+    if (!encrypted) raop_buffer_set_clear(rtp->buffer);
+}
+
 // Start rtp service, three udp ports
+void
+raop_rtp_set_audio_chacha_key(raop_rtp_t *raop_rtp, const unsigned char key[32], const unsigned char *shared)
+{
+    assert(raop_rtp);
+    raop_buffer_set_chacha(raop_rtp->buffer, key, shared);
+}
+
 void
 raop_rtp_start_audio(raop_rtp_t *raop_rtp, int use_udp, unsigned short control_rport,
                      unsigned short *control_lport, unsigned short *data_lport)
@@ -537,10 +663,15 @@ raop_rtp_start_audio(raop_rtp_t *raop_rtp, int use_udp, unsigned short control_r
 
     /* Initialize ports and sockets */
     raop_rtp->control_rport = control_rport;
-    if (raop_rtp->remote_saddr.ss_family == AF_INET6) {
-        use_ipv6 = 1;
+    /* Packets can go missing before the sender's first control message. Ask at
+     * the port it named in SETUP; the thread then follows the real source. */
+    raop_rtp->control_saddr_len = 0;
+    if (control_rport) {
+        raop_rtp->control_saddr = raop_rtp->remote_saddr;
+        netaddr_set_port(&raop_rtp->control_saddr, control_rport);
+        raop_rtp->control_saddr_len = raop_rtp->remote_saddr_len;
     }
-    use_ipv6 = 0;
+    use_ipv6 = raop_rtp->remote_saddr.ss_family == AF_INET6;
     if (raop_rtp_init_sockets(raop_rtp, use_ipv6, use_udp) < 0) {
         logger_log(raop_rtp->logger, LOGGER_ERR, "raop_rtp initializing sockets failed");
         MUTEX_UNLOCK(raop_rtp->run_mutex);
@@ -590,6 +721,7 @@ raop_rtp_set_metadata(raop_rtp_t *raop_rtp, const char *data, int datalen)
 
     /* Set metadata in thread instead */
     MUTEX_LOCK(raop_rtp->run_mutex);
+    free(raop_rtp->metadata); /* Replace a pending update before the next RTP tick. */
     raop_rtp->metadata = metadata;
     raop_rtp->metadata_len = datalen;
     MUTEX_UNLOCK(raop_rtp->run_mutex);
@@ -598,21 +730,24 @@ raop_rtp_set_metadata(raop_rtp_t *raop_rtp, const char *data, int datalen)
 void
 raop_rtp_set_coverart(raop_rtp_t *raop_rtp, const char *data, int datalen)
 {
-    unsigned char *coverart;
-
+    unsigned char *coverart = NULL;
     assert(raop_rtp);
 
-    if (datalen <= 0) {
+    if (datalen < 0 || datalen > MAX_RTP_COVERART_SIZE || (datalen && !data))
         return;
+    if (datalen) {
+        coverart = malloc((size_t)datalen);
+        if (!coverart) return;
+        memcpy(coverart, data, (size_t)datalen);
     }
-    coverart = malloc(datalen);
-    assert(coverart);
-    memcpy(coverart, data, datalen);
 
-    /* Set coverart in thread instead */
+    /* Replace only pending data. The RTP thread owns anything already dequeued.
+     * An explicit clear has no bytes, so it needs its own pending flag. */
     MUTEX_LOCK(raop_rtp->run_mutex);
+    free(raop_rtp->coverart);
     raop_rtp->coverart = coverart;
     raop_rtp->coverart_len = datalen;
+    raop_rtp->coverart_changed = 1;
     MUTEX_UNLOCK(raop_rtp->run_mutex);
 }
 
@@ -662,10 +797,9 @@ raop_rtp_stop(raop_rtp_t *raop_rtp)
 {
     assert(raop_rtp);
 
-    /* Check that we are running and thread is not
-     * joined (should never be while still running) */
+    /* A worker that exited on EOF still needs joining. */
     MUTEX_LOCK(raop_rtp->run_mutex);
-    if (!raop_rtp->running || raop_rtp->joined) {
+    if (raop_rtp->joined) {
         MUTEX_UNLOCK(raop_rtp->run_mutex);
         return;
     }
@@ -683,6 +817,10 @@ raop_rtp_stop(raop_rtp_t *raop_rtp)
 
     /* Mark thread as joined */
     MUTEX_LOCK(raop_rtp->run_mutex);
+    free(raop_rtp->coverart);
+    raop_rtp->coverart = NULL;
+    raop_rtp->coverart_len = 0;
+    raop_rtp->coverart_changed = 0;
     raop_rtp->joined = 1;
     MUTEX_UNLOCK(raop_rtp->run_mutex);
 }

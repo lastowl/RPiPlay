@@ -1,0 +1,65 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RPiPlay Safari probe</title>
+<style>body {font:20px system-ui;background:#181b21;color:white;text-align:center} button{font:inherit;padding:12px}video{width:70vw;max-height:60vh}</style>
+<p><button id="route">Choose AirPlay receiver</button></p>
+<video id="clip" playsinline controls src="CLIP_URL"></video>
+<pre id="result"></pre>
+<script>
+const video = document.getElementById('clip');
+const internet = video.src.startsWith('https:');
+const mobile = location.pathname.endsWith('/mobile');
+function report(stage) {
+    if (!mobile) return;
+    document.getElementById('result').textContent += stage+'\n';
+    fetch('stage/'+stage,{method:'POST',keepalive:true}).catch(()=>{});
+}
+const delay = ms => new Promise(resolve => setTimeout(resolve,ms));
+function check(label,expected,playing,tolerance) {
+    const t = video.currentTime;
+    document.getElementById('result').textContent += label+' '+t+'\n';
+    if (!video.webkitCurrentPlaybackTargetIsWireless || video.paused === playing ||
+        !Number.isFinite(t) || Math.abs(t-expected)>tolerance) throw Error(label);
+}
+document.getElementById('route').onclick=()=>{
+    report('picker');
+    video.play();
+    video.webkitShowPlaybackTargetPicker();
+};
+let started = false;
+video.addEventListener('webkitcurrentplaybacktargetiswirelesschanged',async()=>{
+    if (started || !video.webkitCurrentPlaybackTargetIsWireless) return;
+    started=true;
+    report('wireless');
+    try {
+        await delay(internet ? 10000 : 6000);
+        if (!video.currentTime || video.paused) throw Error('start');
+        report('pause');
+        video.pause();
+        await delay(2000);
+        for (const t of [120,25]) {
+            video.currentTime=t;
+            await delay(internet ? 9000 : 3000);
+            check('paused-'+t,t,false,internet ? .6 : .5);
+        }
+        await video.play();
+        await delay(4000);
+        check('resume',28,true,2.8);
+        video.currentTime=90;
+        await delay(4000);
+        if (internet) await delay(4000);
+        check('playing',internet ? 94 : 93,true,internet ? 4 : 3);
+        if (mobile) {
+            video.pause();
+            video.removeAttribute('src');
+            video.load();
+            report('complete');
+        }
+        document.title='PASS RPiPlay Safari probe';
+    } catch (err) {
+        report('failed');
+        document.title='FAIL RPiPlay Safari probe '+err.message;
+    }
+});
+</script>

@@ -19,18 +19,20 @@
 
 typedef struct {
     int n_gop_index;
-    int frame_type;
+    int frame_type; /* AVC config/data = 0/1, webOS HEVC config/data = 2/3 */
     int n_frame_poc;
     unsigned char *data;
     int data_len;
     unsigned int n_time_stamp;
     uint64_t pts;
+    int want_key; /* set by the callback: ask the sender for a full picture */
 } h264_decode_struct;
 
 typedef struct {
     unsigned char *data;
     int data_len;
     uint64_t pts;
+    unsigned format, spf;   /* number in live_format.h, frames per packet */
 } aac_decode_struct;
 
 #endif //AIRPLAYSERVER_STREAM_H

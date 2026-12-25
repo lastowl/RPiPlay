@@ -35,6 +35,7 @@
 #include "compat.h"
 #include "utils.h"
 
+#include <ctype.h>
 #include <dns_sd.h>
 
 #define MAX_DEVICEID 18
@@ -132,14 +133,23 @@ struct dnssd_s {
 
     TXTRecordRef raop_record;
     TXTRecordRef airplay_record;
+    TXTRecordRef hap_record;
 
     DNSServiceRef raop_service;
     DNSServiceRef airplay_service;
+    DNSServiceRef hap_service;
 
     char *name;
     int name_len;
-    int access;                 /* 0 open, 1 code on screen, 2 password (dnssd_set_access) */
+    int access;                 /* see access_flags in dnssdint.h */
     char pk[2 * 32 + 1];        /* the receiver's pairing public key, hex */
+    int buffered;
+    char features[40];          /* features TXT override, "" for the default */
+    int classic;                /* audio record without URL video */
+    int ap2;                    /* profile: 0 = AirPlay 1 (AppleTV2,1), 1 = AP2 TV */
+    char model[40];
+    char flags[16];
+    char srcvers[24];
 
     char *hw_addr;
     int hw_addr_len;
@@ -236,6 +246,10 @@ dnssd_init(const char* name, int name_len, const char* hw_addr, int hw_addr_len,
 
     memcpy(dnssd->hw_addr, hw_addr, hw_addr_len);
 
+    snprintf(dnssd->model, sizeof(dnssd->model), "%s", AIRPLAY_MODEL);
+    snprintf(dnssd->flags, sizeof(dnssd->flags), "%s", AIRPLAY_FLAGS);
+    snprintf(dnssd->srcvers, sizeof(dnssd->srcvers), "%s", AIRPLAY_SRCVERS);
+
     return dnssd;
 }
 
@@ -266,6 +280,38 @@ dnssd_set_pk(dnssd_t *dnssd, const char *pk_hex)
     }
 }
 
+void
+dnssd_set_buffered(dnssd_t *dnssd, int enabled)
+{
+    dnssd->buffered = enabled;
+}
+
+void
+dnssd_set_classic(dnssd_t *dnssd, int enabled)
+{
+    dnssd->classic = !!enabled;
+}
+
+void
+dnssd_set_features(dnssd_t *dnssd, const char *features)
+{
+    if (features && *features && strlen(features) < sizeof(dnssd->features)) {
+        snprintf(dnssd->features, sizeof(dnssd->features), "%s", features);
+    } else {
+        dnssd->features[0] = '\0';
+    }
+}
+
+void
+dnssd_set_profile(dnssd_t *dnssd, int ap2, const char *model,
+                  const char *flags, const char *srcvers)
+{
+    dnssd->ap2 = ap2 ? 1 : 0;
+    snprintf(dnssd->model, sizeof(dnssd->model), "%s", model && *model ? model : AIRPLAY_MODEL);
+    snprintf(dnssd->flags, sizeof(dnssd->flags), "%s", flags && *flags ? flags : AIRPLAY_FLAGS);
+    snprintf(dnssd->srcvers, sizeof(dnssd->srcvers), "%s", srcvers && *srcvers ? srcvers : AIRPLAY_SRCVERS);
+}
+
 static const char *
 dnssd_pk(dnssd_t *dnssd)
 {
@@ -279,7 +325,7 @@ dnssd_register_raop(dnssd_t *dnssd, unsigned short port)
      * receiver to show a code (/pair-pin-start); sf 0x84 makes it ask the
      * user for a password. Both then pair with /pair-setup-pin. */
     const char *pw = dnssd->access ? "true" : "false";
-    const char *sf = dnssd->access == 1 ? "0x8c" : dnssd->access ? "0x84" : RAOP_SF;
+    const char *sf = access_is_code(dnssd->access) ? "0x8c" : dnssd->access ? "0x84" : RAOP_SF;
     char servname[MAX_SERVNAME];
 
     assert(dnssd);
@@ -290,8 +336,10 @@ dnssd_register_raop(dnssd_t *dnssd, unsigned short port)
     dnssd->TXTRecordSetValue(&dnssd->raop_record, "da", strlen(RAOP_DA), RAOP_DA);
     dnssd->TXTRecordSetValue(&dnssd->raop_record, "et", strlen(RAOP_ET), RAOP_ET);
     dnssd->TXTRecordSetValue(&dnssd->raop_record, "vv", strlen(RAOP_VV), RAOP_VV);
-    dnssd->TXTRecordSetValue(&dnssd->raop_record, "ft", strlen(RAOP_FT), RAOP_FT);
-    dnssd->TXTRecordSetValue(&dnssd->raop_record, "am", strlen(GLOBAL_MODEL), GLOBAL_MODEL);
+    const char *ft = !dnssd->classic && (dnssd->buffered || !strcmp(dnssd->features, AP1_VIDEO_FEATURES)) &&
+                     dnssd->features[0] ? dnssd->features : RAOP_FT;
+    dnssd->TXTRecordSetValue(&dnssd->raop_record, "ft", strlen(ft), ft);
+    dnssd->TXTRecordSetValue(&dnssd->raop_record, "am", strlen(dnssd->model), dnssd->model);
     dnssd->TXTRecordSetValue(&dnssd->raop_record, "md", strlen(RAOP_MD), RAOP_MD);
     dnssd->TXTRecordSetValue(&dnssd->raop_record, "rhd", strlen(RAOP_RHD), RAOP_RHD);
     dnssd->TXTRecordSetValue(&dnssd->raop_record, "pw", strlen(pw), pw);
@@ -301,7 +349,8 @@ dnssd_register_raop(dnssd_t *dnssd, unsigned short port)
     dnssd->TXTRecordSetValue(&dnssd->raop_record, "tp", strlen(RAOP_TP), RAOP_TP);
     dnssd->TXTRecordSetValue(&dnssd->raop_record, "txtvers", strlen(RAOP_TXTVERS), RAOP_TXTVERS);
     dnssd->TXTRecordSetValue(&dnssd->raop_record, "sf", strlen(sf), sf);
-    dnssd->TXTRecordSetValue(&dnssd->raop_record, "vs", strlen(RAOP_VS), RAOP_VS);
+    const char *vs = dnssd->buffered ? dnssd->srcvers : RAOP_VS;
+    dnssd->TXTRecordSetValue(&dnssd->raop_record, "vs", strlen(vs), vs);
     dnssd->TXTRecordSetValue(&dnssd->raop_record, "vn", strlen(RAOP_VN), RAOP_VN);
     dnssd->TXTRecordSetValue(&dnssd->raop_record, "pk", strlen(dnssd_pk(dnssd)), dnssd_pk(dnssd));
 
@@ -349,16 +398,39 @@ dnssd_register_airplay(dnssd_t *dnssd, unsigned short port)
 
     dnssd->TXTRecordCreate(&dnssd->airplay_record, 0, NULL);
     dnssd->TXTRecordSetValue(&dnssd->airplay_record, "deviceid", strlen(device_id), device_id);
-    dnssd->TXTRecordSetValue(&dnssd->airplay_record, "features", strlen(AIRPLAY_FEATURES), AIRPLAY_FEATURES);
-    dnssd->TXTRecordSetValue(&dnssd->airplay_record, "flags", strlen(AIRPLAY_FLAGS), AIRPLAY_FLAGS);
-    if (dnssd->access) {
+    dnssd->TXTRecordSetValue(&dnssd->airplay_record, "features",
+                             strlen(dnssd->features[0] ? dnssd->features : AIRPLAY_FEATURES),
+                             dnssd->features[0] ? dnssd->features : AIRPLAY_FEATURES);
+    char flags[32];
+    snprintf(flags, sizeof(flags), "0x%lx", strtoul(dnssd->flags, NULL, 0) | access_flags(dnssd->access));
+    dnssd->TXTRecordSetValue(&dnssd->airplay_record, "flags", strlen(flags), flags);
+    if (dnssd->access == 2) {
+        /* password mode only: a PIN/code pairing must not look like a
+         * password-protected receiver (the LG set has no pw key). */
         dnssd->TXTRecordSetValue(&dnssd->airplay_record, "pw", strlen("true"), "true");
     }
-    dnssd->TXTRecordSetValue(&dnssd->airplay_record, "model", strlen(GLOBAL_MODEL), GLOBAL_MODEL);
+    dnssd->TXTRecordSetValue(&dnssd->airplay_record, "model", strlen(dnssd->model), dnssd->model);
     dnssd->TXTRecordSetValue(&dnssd->airplay_record, "pk", strlen(dnssd_pk(dnssd)), dnssd_pk(dnssd));
     dnssd->TXTRecordSetValue(&dnssd->airplay_record, "pi", strlen(AIRPLAY_PI), AIRPLAY_PI);
-    dnssd->TXTRecordSetValue(&dnssd->airplay_record, "srcvers", strlen(AIRPLAY_SRCVERS), AIRPLAY_SRCVERS);
+    dnssd->TXTRecordSetValue(&dnssd->airplay_record, "srcvers", strlen(dnssd->srcvers), dnssd->srcvers);
     dnssd->TXTRecordSetValue(&dnssd->airplay_record, "vv", strlen(AIRPLAY_VV), AIRPLAY_VV);
+    dnssd->TXTRecordSetValue(&dnssd->airplay_record, "protovers", strlen("1.1"), "1.1");
+    dnssd->TXTRecordSetValue(&dnssd->airplay_record, "manufacturer", strlen(AIRPLAY_MANUFACTURER), AIRPLAY_MANUFACTURER);
+    if (dnssd->ap2) {
+        char group_id[64], mac[13];
+        int j = 0;
+        for (const char *p = device_id; *p && j < 12; p++) if (*p != ':') mac[j++] = (char) toupper((unsigned char)*p);
+        mac[j] = '\0';
+        snprintf(group_id, sizeof(group_id), "00000000-0000-0000-0000-%s", mac);
+        dnssd->TXTRecordSetValue(&dnssd->airplay_record, "acl", strlen("0"), "0");
+        dnssd->TXTRecordSetValue(&dnssd->airplay_record, "rsf", strlen("0x3"), "0x3");
+        dnssd->TXTRecordSetValue(&dnssd->airplay_record, "fv", strlen(AIRPLAY_BUILD), AIRPLAY_BUILD);
+        dnssd->TXTRecordSetValue(&dnssd->airplay_record, "osvers", strlen(AIRPLAY_OSVERS), AIRPLAY_OSVERS);
+        dnssd->TXTRecordSetValue(&dnssd->airplay_record, "gid", strlen(group_id), group_id);
+        dnssd->TXTRecordSetValue(&dnssd->airplay_record, "psi", strlen(group_id), group_id);
+        dnssd->TXTRecordSetValue(&dnssd->airplay_record, "gcgl", strlen("0"), "0");
+        dnssd->TXTRecordSetValue(&dnssd->airplay_record, "serialNumber", strlen(device_id), device_id);
+    }
 
     /* Register the service */
     dnssd->DNSServiceRegister(&dnssd->airplay_service, 0, 0,
@@ -369,6 +441,39 @@ dnssd_register_airplay(dnssd_t *dnssd, unsigned short port)
                               dnssd->TXTRecordGetBytesPtr(&dnssd->airplay_record),
                               NULL, NULL);
 
+    return 1;
+}
+
+int
+dnssd_register_hap(dnssd_t *dnssd, unsigned short port)
+{
+    char device_id[3 * MAX_HWADDR_LEN];
+
+    assert(dnssd);
+
+    /* HomeKit accessory record, category 31 (Television). macOS/iOS merge
+     * this with the _airplay record by `id`; without it an LG-model
+     * AirPlay receiver is classified as an audio-only speaker. */
+    if (utils_hwaddr_airplay(device_id, sizeof(device_id), dnssd->hw_addr, dnssd->hw_addr_len) < 0)
+        return -1;
+
+    dnssd->TXTRecordCreate(&dnssd->hap_record, 0, NULL);
+    dnssd->TXTRecordSetValue(&dnssd->hap_record, "c#", strlen("1"), "1");
+    dnssd->TXTRecordSetValue(&dnssd->hap_record, "ci", strlen("31"), "31");
+    dnssd->TXTRecordSetValue(&dnssd->hap_record, "ff", strlen("8"), "8");
+    dnssd->TXTRecordSetValue(&dnssd->hap_record, "id", strlen(device_id), device_id);
+    dnssd->TXTRecordSetValue(&dnssd->hap_record, "md", strlen("WEBOS"), "WEBOS");
+    dnssd->TXTRecordSetValue(&dnssd->hap_record, "pv", strlen("1.1"), "1.1");
+    dnssd->TXTRecordSetValue(&dnssd->hap_record, "s#", strlen("1"), "1");
+    dnssd->TXTRecordSetValue(&dnssd->hap_record, "sf", strlen("0"), "0");
+
+    dnssd->DNSServiceRegister(&dnssd->hap_service, 0, 0,
+                              dnssd->name, "_hap._tcp",
+                              NULL, NULL,
+                              htons(port),
+                              dnssd->TXTRecordGetLength(&dnssd->hap_record),
+                              dnssd->TXTRecordGetBytesPtr(&dnssd->hap_record),
+                              NULL, NULL);
     return 1;
 }
 
@@ -408,7 +513,7 @@ dnssd_unregister_raop(dnssd_t *dnssd)
     dnssd->DNSServiceRefDeallocate(dnssd->raop_service);
     dnssd->raop_service = NULL;
 
-    if (dnssd->airplay_service == NULL) {
+    if (dnssd->airplay_service == NULL && dnssd->hap_service == NULL) {
         free(dnssd->name);
         free(dnssd->hw_addr);
     }
@@ -429,7 +534,26 @@ dnssd_unregister_airplay(dnssd_t *dnssd)
     dnssd->DNSServiceRefDeallocate(dnssd->airplay_service);
     dnssd->airplay_service = NULL;
 
-    if (dnssd->raop_service == NULL) {
+    if (dnssd->raop_service == NULL && dnssd->hap_service == NULL) {
+        free(dnssd->name);
+        free(dnssd->hw_addr);
+    }
+}
+
+void
+dnssd_unregister_hap(dnssd_t *dnssd)
+{
+    assert(dnssd);
+
+    if (!dnssd->hap_service) {
+        return;
+    }
+
+    dnssd->TXTRecordDeallocate(&dnssd->hap_record);
+    dnssd->DNSServiceRefDeallocate(dnssd->hap_service);
+    dnssd->hap_service = NULL;
+
+    if (dnssd->raop_service == NULL && dnssd->airplay_service == NULL) {
         free(dnssd->name);
         free(dnssd->hw_addr);
     }

@@ -33,6 +33,7 @@ extern "C" {
 #include <stdint.h>
 #include <stdbool.h>
 #include "../lib/logger.h"
+#include "../lib/video_control.h"
 #include "../lib/raop_ntp.h"
 
 typedef enum background_mode_e {
@@ -77,6 +78,14 @@ typedef struct video_renderer_funcs_s {
      *       -1: a connection lost
      */
     void (*update_background)(video_renderer_t *renderer, int type);
+    /* AirPlay video (/play): play a URL directly instead of mirroring.
+     * Optional; may be NULL. */
+    void (*play_url)(video_renderer_t *renderer, const char *url, double start_position);
+    int (*control)(video_renderer_t *renderer, video_control_t *control);
+    /* Optional. After a mirrored frame: nothing can be shown until a full one arrives. */
+    int (*wants_key)(video_renderer_t *renderer);
+    /* Optional. Mirroring ended while its sender stays connected. */
+    void (*mirror_end)(video_renderer_t *renderer);
 } video_renderer_funcs_t;
 
 typedef struct video_renderer_s {

@@ -77,6 +77,34 @@ int gcm_encrypt(const unsigned char *plaintext, int plaintext_len, unsigned char
                 unsigned char *key, unsigned char *iv, unsigned char *tag);
 int gcm_decrypt(unsigned char *ciphertext, int ciphertext_len, unsigned char *plaintext,
                 unsigned char *key, unsigned char *iv, unsigned char *tag);
+
+// ChaCha20-Poly1305 (AirPlay 2 encrypted data streams)
+// Returns the plaintext length on success, -1 if the tag does not verify.
+int chacha20_poly1305_decrypt(const unsigned char key[32], const unsigned char nonce[12],
+                              const unsigned char *in, int in_len,
+                              const unsigned char tag[16], unsigned char *out);
+// Returns the ciphertext length on success, -1 on error; tag[16] receives the tag.
+int chacha20_poly1305_encrypt(const unsigned char key[32], const unsigned char nonce[12],
+                              const unsigned char *in, int in_len,
+                              unsigned char *out, unsigned char tag[16]);
+
+/* With additional authenticated data (HAP control channel authenticates the
+ * 2-byte length). */
+int chacha20_poly1305_decrypt_aad(const unsigned char key[32], const unsigned char nonce[12],
+                                  const unsigned char *aad, int aad_len,
+                                  const unsigned char *in, int in_len,
+                                  const unsigned char tag[16], unsigned char *out);
+int chacha20_poly1305_encrypt_aad(const unsigned char key[32], const unsigned char nonce[12],
+                                  const unsigned char *aad, int aad_len,
+                                  const unsigned char *in, int in_len,
+                                  unsigned char *out, unsigned char tag[16]);
+
+// HKDF-SHA512 (HomeKit PairingSessionDeriveKey: extract then expand)
+// Mirrors PairingSessionDeriveKey() on an AirPlay 2 receiver. Returns 0 on success.
+int hkdf_sha512(const unsigned char *secret, int secret_len,
+                const unsigned char *salt, int salt_len,
+                const unsigned char *info, int info_len,
+                unsigned char *out, int out_len);
 // ED25519
 
 #define ED25519_KEY_SIZE 32

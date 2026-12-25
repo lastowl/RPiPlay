@@ -27,10 +27,20 @@ raop_rtp_mirror_t *raop_rtp_mirror_init(logger_t *logger, raop_callbacks_t *call
                                         const unsigned char *remote, int remotelen,
                                         const unsigned char *aeskey, const unsigned char *ecdh_secret);
 void raop_rtp_init_mirror_aes(raop_rtp_mirror_t *raop_rtp_mirror, uint64_t streamConnectionID);
+/* AirPlay 2 paired path: derive the DataStream key (HKDF-SHA512 over the
+ * pair-verify ECDH secret) and switch the mirror payload to ChaCha20-Poly1305. */
+void raop_rtp_init_mirror_chacha(raop_rtp_mirror_t *raop_rtp_mirror, uint64_t streamConnectionID);
+void raop_rtp_mirror_set_secret(raop_rtp_mirror_t *raop_rtp_mirror, const unsigned char *secret, int len);
+/* Mailbox for picture requests. It must outlive the mirror. Set before starting. */
+void raop_rtp_mirror_set_remote(raop_rtp_mirror_t *raop_rtp_mirror, struct music_remote *remote);
 void raop_rtp_start_mirror(raop_rtp_mirror_t *raop_rtp_mirror, int use_udp, unsigned short *mirror_data_lport);
 
 static int raop_rtp_init_mirror_sockets(raop_rtp_mirror_t *raop_rtp_mirror, int use_ipv6);
 
+/* Notice within about 12 seconds that the other end is gone. 0 on success. */
+int raop_rtp_mirror_keepalive(int fd);
+/* Report video_end, once, if this mirror is the one on the screen. */
+void raop_rtp_mirror_over(raop_rtp_mirror_t *raop_rtp_mirror, const char *why);
 void raop_rtp_mirror_stop(raop_rtp_mirror_t *raop_rtp_mirror);
 void raop_rtp_mirror_destroy(raop_rtp_mirror_t *raop_rtp_mirror);
 #endif //RAOP_RTP_MIRROR_H

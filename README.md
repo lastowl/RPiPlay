@@ -7,9 +7,14 @@ box. It runs on the TV itself.
 This is a fork of [FD-/RPiPlay](https://github.com/FD-/RPiPlay), extended from
 AirPlay 1 mirroring to AirPlay 2.
 
-> **Which version?** The latest [release](https://github.com/lastowl/RPiPlay/releases)
-> is **1.4.0**, with AirPlay 1 screen mirroring. Everything marked **1.5** below
-> comes with the next release.
+> **Which version?** On the
+> [releases page](https://github.com/lastowl/RPiPlay/releases):
+>
+> - **1.4.0** is the stable version: AirPlay 1 screen mirroring, with or without
+>   root.
+> - **1.5.40 beta** adds everything marked **1.5** below. It needs a rooted TV.
+>
+> They are the same app, so installing one replaces the other.
 
 ## What it does
 
@@ -21,7 +26,7 @@ AirPlay 1 mirroring to AirPlay 2.
 | **Video** (1.5) | Plays a video link from an app or Safari on the TV itself, with seeking, subtitles and audio tracks. |
 | **Remote control** | The phone's volume slider sets the TV's volume. **1.5**: the TV remote can play, pause, skip and seek. |
 | **Access** | A code the first time, a code every time, a password, or open to your network. |
-| **Apple Home** (1.5) | Screen on and off, inputs, apps and volume, through a separate companion program. |
+| **Apple Home** (1.5) | Screen on and off, inputs, apps and volume, through a separate companion program, which is not in the beta yet. |
 
 ## AirPlay features
 
@@ -82,11 +87,11 @@ This is about the protocol only. What the TV itself can and cannot do is in
 | HLS streams, H.264 | ✅ | ✅ | On-demand, in `.ts` form, with adaptive quality, captions and seeking |
 | HLS streams, HEVC up to 4K | ✅ | ✅ | From the sending device, or from a server named in the `hls-origin` file. 4K takes several seconds to start |
 | HLS live streams | ✅ | ✅ | H.264 in `.ts` form. Rewinding within the stream works |
-| HLS streams in fragmented MP4 | ✅ | ✅ | H.264 and HEVC. LG's player cannot read these, so they are repackaged on the TV without re-encoding |
+| Fragmented MP4, as HLS streams or single files | ✅ | ✅ | H.264 and HEVC. LG's player cannot read these, so they are repackaged on the TV without re-encoding. Live streams in this form do not play yet |
 | HEVC video links, up to 4K | ✅ | ✅ | Played from an iPhone and a Mac |
 | Video held on the sending device | – | ✅ | Tried with Safari on a Mac |
 | Queues and next item | – | ✅ | |
-| Subtitles and audio tracks | – | ✅ | |
+| Subtitles and audio tracks | – | ✅ | On H.264 and HEVC streams. Chosen on the sender, or with the yellow and green buttons |
 | Photos | 🧪 | 🧪 | The iPhone Photos app uses mirroring instead |
 | Slideshows | 🧪 | – | |
 | HDR10 and Dolby Vision | – | ❌ | Optional |
@@ -106,7 +111,7 @@ example, VP9 plays in 4K at 24 and 30 fps, but too slowly at 60.
 | Mirroring in HEVC | 1440p at 60 fps by default. Wider pictures at 60 fps need the experimental Adaptive setting, or they break up | Video decoder |
 | HEVC video | 4K at 24 and 60 fps both played | – |
 | VP9 video | 4K at 24 and 30 fps. At 60 fps, 1080p works, 1440p is experimental and 4K plays too slowly | Processor and video driver |
-| 24-bit music | Received and decoded at 24 bits, but the sound hardware was measured running at 16 | Sound output |
+| 24-bit music | Decoded and sent to the TV's sound system at 24 bits. If you choose the PulseAudio sound route, the TV plays it at 16 | PulseAudio on webOS 2 |
 | Switching on over AirPlay | Works from screen-off, not from a full power-off | Nothing runs when the TV is off |
 | After installing an app | Black screen until the TV is restarted once | webOS 2 |
 
@@ -122,7 +127,7 @@ own, but VP9 streams need an app that supports this receiver's extension.
 | Starts with the TV | Yes | No. Open the app after each power-on |
 | Name shown on the phone | The TV's own name | "LG TV", because apps cannot read the TV's name |
 | Turn the screen off from the menu | Yes | No |
-| Apple Home | Yes, with our companion | Use [Homebridge](#apple-home-without-root) instead |
+| Apple Home | [Homebridge](#apple-home-without-root) for now. Our companion comes later | [Homebridge](#apple-home-without-root) |
 
 Without root, use 1.4.0. From 1.5 the package needs root.
 
@@ -177,7 +182,8 @@ cd RPiPlay
 Developer Mode installer, then open **RPiPlay AirPlay Mirror** on the TV.
 
 **Homebrew Channel.** Add `https://lastowl.github.io/RPiPlay/apps.json` as a
-repository (the capitals matter), then install **RPiPlay AirPlay Mirror**.
+repository (the capitals matter), then install **RPiPlay AirPlay Mirror**. This
+installs 1.4.0. The beta is only on the releases page.
 
 Restart the TV once after installing or updating. On webOS 2, installing any app
 leaves LG's video player showing a black screen until then.
@@ -199,6 +205,7 @@ building from source with Docker.
 | [INSTALL.md](webos-build/INSTALL.md) | Requirements, install, build, logs |
 | [SAFETY.md](webos-build/SAFETY.md) | Every change made to the TV, and how to undo it |
 | [WEBOS-PORT.md](webos-build/WEBOS-PORT.md) | How the port works |
+| [AIRPLAY-SPEC.md](AIRPLAY-SPEC.md) | How AirPlay 1 and 2 receivers work, for people writing their own |
 
 ## Credits and licence
 
@@ -209,6 +216,10 @@ dsafa22's AirPlay mirroring server, Juho Vähä-Herttua's
 [README.upstream.md](README.upstream.md) has the full list and the original
 Raspberry Pi instructions. The webOS build uses the
 [webosbrew native toolchain](https://github.com/webosbrew/native-toolchain).
+The beta is packaged with
+[Shairport Sync](https://github.com/mikebrady/shairport-sync),
+[FFmpeg](https://ffmpeg.org), [Opus](https://opus-codec.org) and
+[libconfig](https://github.com/hyperrealm/libconfig).
 
 The AirPlay 1 code pairing (`lib/srp.c` and parts of `lib/crypto.c`,
 `lib/pairing.c` and `lib/raop_handlers.h`) comes from

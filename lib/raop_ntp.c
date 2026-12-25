@@ -19,12 +19,14 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <errno.h>
 #include <stdbool.h>
 
 #include "raop_ntp.h"
 #include "threads.h"
 #include "compat.h"
 #include "netutils.h"
+#include "netaddr.h"
 #include "byteutils.h"
 
 #define RAOP_NTP_DATA_COUNT   8
@@ -60,6 +62,7 @@ struct raop_ntp_s {
     int64_t sync_offset;
     int64_t sync_dispersion;
     int64_t sync_delay;
+    bool synced;
 
     // Socket address of the AirPlay client
     struct sockaddr_storage remote_saddr;
@@ -101,28 +104,12 @@ raop_ntp_compare(const void* av, const void* bv)
 static int
 raop_ntp_parse_remote_address(raop_ntp_t *raop_ntp, const unsigned char *remote_addr, int remote_addr_len)
 {
-    char current[25];
-    int family;
-    int ret;
+    char address[NETADDR_TEXT];
     assert(raop_ntp);
-    if (remote_addr_len == 4) {
-        family = AF_INET;
-    } else if (remote_addr_len == 16) {
-        family = AF_INET6;
-    } else {
-        return -1;
-    }
-    memset(current, 0, sizeof(current));
-    sprintf(current, "%d.%d.%d.%d", remote_addr[0], remote_addr[1], remote_addr[2], remote_addr[3]);
-    logger_log(raop_ntp->logger, LOGGER_DEBUG, "raop_ntp parse remote ip = %s", current);
-    ret = netutils_parse_address(family, current,
-                                 &raop_ntp->remote_saddr,
-                                 sizeof(raop_ntp->remote_saddr));
-    if (ret < 0) {
-        return -1;
-    }
-    raop_ntp->remote_saddr_len = ret;
-    return 0;
+    logger_log(raop_ntp->logger, LOGGER_DEBUG, "raop_ntp remote ip = %s", netaddr_text(remote_addr, remote_addr_len, address));
+    raop_ntp->remote_saddr_len = netaddr_sockaddr(&raop_ntp->remote_saddr, remote_addr, remote_addr_len,
+                                                  raop_ntp->timing_rport);
+    return raop_ntp->remote_saddr_len ? 0 : -1;
 }
 
 raop_ntp_t *raop_ntp_init(logger_t *logger, const unsigned char *remote_addr, int remote_addr_len, unsigned short timing_rport) {
@@ -141,9 +128,6 @@ raop_ntp_t *raop_ntp_init(logger_t *logger, const unsigned char *remote_addr, in
         free(raop_ntp);
         return NULL;
     }
-
-    // Set port on the remote address struct
-    ((struct sockaddr_in *) &raop_ntp->remote_saddr)->sin_port = htons(timing_rport);
 
     raop_ntp->running = 0;
     raop_ntp->joined = 1;
@@ -267,7 +251,9 @@ raop_ntp_thread(void *arg)
                               (struct sockaddr *) &raop_ntp->remote_saddr, raop_ntp->remote_saddr_len);
         logger_log(raop_ntp->logger, LOGGER_DEBUG, "raop_ntp send_len = %d", send_len);
         if (send_len < 0) {
-            logger_log(raop_ntp->logger, LOGGER_ERR, "raop_ntp error sending request");
+            logger_log(raop_ntp->logger, LOGGER_ERR, "raop_ntp error sending request: %s (af=%d len=%d rport=%u)",
+                       strerror(errno), (int) raop_ntp->remote_saddr.ss_family,
+                       (int) raop_ntp->remote_saddr_len, (unsigned) raop_ntp->timing_rport);
         } else {
             // Read response
             response_len = recvfrom(raop_ntp->tsock, (char *)response, sizeof(response), 0,
@@ -315,6 +301,7 @@ raop_ntp_thread(void *arg)
                 raop_ntp->sync_offset = offset;
                 raop_ntp->sync_dispersion = dispersion;
                 raop_ntp->sync_delay = delay;
+                raop_ntp->synced = true;
                 MUTEX_UNLOCK(raop_ntp->sync_params_mutex);
 
                 logger_log(raop_ntp->logger, LOGGER_DEBUG, "raop_ntp sync correction = %lld", correction);
@@ -328,7 +315,12 @@ raop_ntp_thread(void *arg)
         gettimeofday(&now, NULL);
         wait_time.tv_sec = now.tv_sec + 3;
         wait_time.tv_nsec = now.tv_usec * 1000;
-        pthread_cond_timedwait(&raop_ntp->wait_cond, &raop_ntp->wait_mutex, &wait_time);
+        /* A stop that arrived during the request has already signalled. */
+        MUTEX_LOCK(raop_ntp->run_mutex);
+        int running = raop_ntp->running;
+        MUTEX_UNLOCK(raop_ntp->run_mutex);
+        if (running)
+            pthread_cond_timedwait(&raop_ntp->wait_cond, &raop_ntp->wait_mutex, &wait_time);
         MUTEX_UNLOCK(raop_ntp->wait_mutex);
     }
 
@@ -356,10 +348,7 @@ raop_ntp_start(raop_ntp_t *raop_ntp, unsigned short *timing_lport)
     }
 
     /* Initialize ports and sockets */
-    if (raop_ntp->remote_saddr.ss_family == AF_INET6) {
-        use_ipv6 = 1;
-    }
-    use_ipv6 = 0;
+    use_ipv6 = raop_ntp->remote_saddr.ss_family == AF_INET6;
     if (raop_ntp_init_socket(raop_ntp, use_ipv6) < 0) {
         logger_log(raop_ntp->logger, LOGGER_ERR, "raop_ntp initializing timing socket failed");
         MUTEX_UNLOCK(raop_ntp->run_mutex);
@@ -422,6 +411,13 @@ uint64_t raop_ntp_timestamp_to_micro_seconds(uint64_t ntp_timestamp, bool accoun
     uint64_t seconds = ((ntp_timestamp >> 32) & 0xffffffff) - (account_for_epoch_diff ? SECONDS_FROM_1900_TO_1970 : 0);
     uint64_t fraction = (ntp_timestamp & 0xffffffff);
     return (seconds * 1000000) + ((fraction * 1000000) >> 32);
+}
+
+bool raop_ntp_synced(raop_ntp_t *raop_ntp) {
+    MUTEX_LOCK(raop_ntp->sync_params_mutex);
+    bool synced = raop_ntp->synced;
+    MUTEX_UNLOCK(raop_ntp->sync_params_mutex);
+    return synced;
 }
 
 /**

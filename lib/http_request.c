@@ -24,6 +24,10 @@ struct http_request_s {
     llhttp_settings_t parser_settings;
 
     const char *method;
+    char method_prefix[32];
+    size_t prefix_len;
+    int method_sent;
+    const char *override_method;
     char *url;
 
     char **headers;
@@ -32,6 +36,7 @@ struct http_request_s {
 
     char *data;
     int datalen;
+    size_t capacity;
 
     int complete;
 };
@@ -115,8 +120,19 @@ on_body(llhttp_t *parser, const char *at, size_t length)
 {
     http_request_t *request = parser->data;
 
-    request->data = realloc(request->data, request->datalen+length);
-    assert(request->data);
+    /* Photo uploads can span thousands of reads on the TV. */
+    size_t needed = request->datalen + length;
+    if (request->url && !strcmp(request->url, "/photo") && needed > 8u*1024*1024)
+        return -1;
+    if (!length) return 0;
+    if (needed > request->capacity) {
+        size_t cap = request->capacity ? request->capacity * 2 : 4096;
+        if (cap < needed) cap = needed;
+        char *data = realloc(request->data, cap);
+        if (!data) return -1;
+        request->capacity = cap;
+        request->data = data;
+    }
 
     memcpy(request->data+request->datalen, at, length);
     request->datalen += length;
@@ -128,9 +144,10 @@ on_message_complete(llhttp_t *parser)
 {
     http_request_t *request = parser->data;
 
-    request->method = llhttp_method_name(request->parser.method);
+    request->method = request->override_method ? request->override_method
+                                                  : llhttp_method_name(request->parser.method);
     request->complete = 1;
-    return 0;
+    return HPE_PAUSED;
 }
 
 http_request_t *
@@ -172,16 +189,62 @@ http_request_destroy(http_request_t *request)
     }
 }
 
+/* A method token can span multiple TCP reads or HAP frames. Buffer only
+ * that token, then stream the remainder to llhttp without copying the body. */
+int
+http_request_consume(http_request_t *request, const char *data, int datalen)
+{
+    static const struct { const char *original; const char *replacement; } methods[] = {
+        { "SETRATEANCHORTIME", "SET_PARAMETER" },
+        { "FLUSHBUFFERED", "SET_PARAMETER" },
+        { "SETPEERSX", "SETUP" },
+        { "SETPEERS", "SETUP" },
+    };
+
+    assert(request);
+    if (request->complete || datalen < 0) return -1;
+    int supplied = datalen;
+    if (!request->method_sent) {
+        while (datalen > 0 && *data >= 'A' && *data <= 'Z' &&
+               request->prefix_len < sizeof(request->method_prefix)) {
+            request->method_prefix[request->prefix_len++] = *data++;
+            datalen--;
+        }
+        if (!datalen)
+            return supplied;
+
+        const char *token = request->method_prefix;
+        size_t len = request->prefix_len;
+        request->method_sent = 1;
+        for (size_t i = 0; *data == ' ' && i < sizeof(methods)/sizeof(methods[0]); i++) {
+            if (len == strlen(methods[i].original) && !memcmp(token, methods[i].original, len)) {
+                request->override_method = methods[i].original;
+                token = methods[i].replacement;
+                len = strlen(token);
+                break;
+            }
+        }
+        if (len) {
+            int ret = llhttp_execute(&request->parser, token, len);
+            if (ret != HPE_OK)
+                return -1;
+        }
+    }
+    int ret = llhttp_execute(&request->parser, data, datalen);
+    if (ret == HPE_OK) return supplied;
+    if (ret != HPE_PAUSED || !request->complete) return -1;
+    /* The translated RTSP method may have a different length. The pause
+     * position belongs to the unmodified remainder of this input. */
+    const char *next = llhttp_get_error_pos(&request->parser);
+    if (!next || next < data || next > data + datalen) return -1;
+    llhttp_resume(&request->parser);
+    return supplied - datalen + (int)(next - data);
+}
+
 int
 http_request_add_data(http_request_t *request, const char *data, int datalen)
 {
-    int ret;
-
-    assert(request);
-
-    ret = llhttp_execute(&request->parser,
-                              data, datalen);
-    return ret;
+    return http_request_consume(request, data, datalen) == datalen ? HPE_OK : HPE_USER;
 }
 
 int
@@ -234,7 +297,7 @@ http_request_get_header(http_request_t *request, const char *name)
     assert(request);
 
     for (i=0; i<request->headers_size; i+=2) {
-        if (!strcmp(request->headers[i], name)) {
+        if (!strcasecmp(request->headers[i], name)) {
             return request->headers[i+1];
         }
     }

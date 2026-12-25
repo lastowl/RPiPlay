@@ -1,8 +1,8 @@
 /*
  * Audio renderer for LG webOS TVs
  *
- * AirPlay mirroring audio (AAC-ELD, 44.1 kHz stereo, 480-sample frames) is
- * decoded with fdk-aac, re-encoded as AAC-LC/ADTS and handed to the video
+ * AirPlay mirroring audio (in practice AAC-ELD, 44.1 kHz stereo, 480-sample
+ * frames, but any format of live_format.h) is decoded, re-encoded as AAC-LC/ADTS and handed to the video
  * renderer, which muxes it into the MPEG-TS stream the TV's Miracast
  * pipeline plays. The TV then owns audio output and A/V sync.
  *
@@ -13,6 +13,7 @@
 
 #include "audio_renderer.h"
 #include "webos_av.h"
+#include "tv_volume.h"
 #include <assert.h>
 #include <math.h>
 #include <pthread.h>
@@ -20,10 +21,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include "fdk-aac/libAACdec/include/aacdecoder_lib.h"
+#include "live_audio.h"
+#include "live_format.h"
 #include "fdk-aac/libAACenc/include/aacenc_lib.h"
 
-#define ELD_FRAME_SAMPLES 480
 #define LC_FRAME_SAMPLES 1024
 #define RING_FRAMES (WEBOS_AUDIO_RATE / 2)      /* 0.5 s of stereo frames */
 #define PREBUFFER_FRAMES 2048                    /* ~46 ms before playing after a gap */
@@ -32,7 +33,9 @@
 typedef struct audio_renderer_webos_s {
     audio_renderer_t base;
     video_renderer_t *video_renderer;
-    HANDLE_AACDECODER decoder;
+    live_audio_t *decoder;
+    unsigned format, spf;
+    INT_PCM decoded[LIVE_AUDIO_FRAMES * WEBOS_AUDIO_CHANNELS];
     HANDLE_AACENCODER encoder;
 
     pthread_t thread;
@@ -47,15 +50,23 @@ typedef struct audio_renderer_webos_s {
 
 static const audio_renderer_funcs_t audio_renderer_webos_funcs;
 
-static int open_decoder(audio_renderer_webos_t *r) {
-    r->decoder = aacDecoder_Open(TT_MP4_RAW, 1);
-    if (!r->decoder) return -1;
-    /* AudioSpecificConfig for AAC-ELD 44.1 kHz stereo, 480 samples/frame */
-    UCHAR eld_conf[] = { 0xF8, 0xE8, 0x50, 0x00 };
-    UCHAR *conf[] = { eld_conf };
-    UINT conf_len = sizeof(eld_conf);
-    if (aacDecoder_ConfigRaw(r->decoder, conf, &conf_len) != AAC_DEC_OK) return -2;
-    return 0;
+static int open_decoder(audio_renderer_webos_t *r, unsigned format, unsigned spf) {
+    live_audio_free(r->decoder);
+    r->decoder = live_audio_new(format, spf, WEBOS_AUDIO_RATE);
+    r->format = format;
+    r->spf = spf;
+    return r->decoder ? 0 : -1;
+}
+
+/* Called on the audio thread, like render_buffer. */
+static void audio_renderer_webos_set_format(audio_renderer_t *renderer, unsigned format, unsigned spf) {
+    audio_renderer_webos_t *r = (audio_renderer_webos_t *)renderer;
+    if (!format || (format == r->format && spf == r->spf)) return;
+    int ret = open_decoder(r, format, spf);
+    const live_format_t *f = live_format(format);
+    printf("[webos-audio] sound with the picture: format %u, %u Hz, %u channels%s\n", format,
+           f ? f->rate : 0, f ? f->channels : 0, ret ? ", no decoder" : "");
+    fflush(stdout);
 }
 
 static int open_encoder(audio_renderer_webos_t *r) {
@@ -63,7 +74,7 @@ static int open_encoder(audio_renderer_webos_t *r) {
     if (aacEncoder_SetParam(r->encoder, AACENC_AOT, AOT_AAC_LC) != AACENC_OK ||
         aacEncoder_SetParam(r->encoder, AACENC_SAMPLERATE, WEBOS_AUDIO_RATE) != AACENC_OK ||
         aacEncoder_SetParam(r->encoder, AACENC_CHANNELMODE, MODE_2) != AACENC_OK ||
-        aacEncoder_SetParam(r->encoder, AACENC_BITRATE, 192000) != AACENC_OK ||
+        aacEncoder_SetParam(r->encoder, AACENC_BITRATE, WEBOS_AAC_BITRATE) != AACENC_OK ||
         aacEncoder_SetParam(r->encoder, AACENC_TRANSMUX, TT_MP4_ADTS) != AACENC_OK)
         return -2;
     if (aacEncEncode(r->encoder, NULL, NULL, NULL, NULL) != AACENC_OK) return -3;
@@ -156,14 +167,14 @@ audio_renderer_t *audio_renderer_gstreamer_init(logger_t *logger, video_renderer
     pthread_mutex_init(&r->lock, NULL);
 
     int ret;
-    if ((ret = open_decoder(r)) != 0) {
+    if ((ret = open_decoder(r, LIVE_MIRROR, 480)) != 0) {
         printf("[webos-audio] AAC-ELD decoder init failed (%d)\n", ret);
         free(r);
         return NULL;
     }
     if ((ret = open_encoder(r)) != 0) {
         printf("[webos-audio] AAC-LC encoder init failed (%d)\n", ret);
-        aacDecoder_Close(r->decoder);
+        live_audio_free(r->decoder);
         free(r);
         return NULL;
     }
@@ -185,17 +196,12 @@ static void audio_renderer_webos_render_buffer(audio_renderer_t *renderer, raop_
     audio_renderer_webos_t *r = (audio_renderer_webos_t *)renderer;
     if (data_len == 0) return;
 
-    UCHAR *p_buffer[1] = { data };
-    UINT buffer_size = data_len, bytes_valid = data_len;
-    if (aacDecoder_Fill(r->decoder, p_buffer, &buffer_size, &bytes_valid) != AAC_DEC_OK)
-        return;
-
-    INT_PCM pcm[ELD_FRAME_SAMPLES * WEBOS_AUDIO_CHANNELS];
-    if (aacDecoder_DecodeFrame(r->decoder, pcm, sizeof(pcm) / sizeof(INT_PCM), 0) != AAC_DEC_OK)
-        return;
+    int frames = live_audio_decode(r->decoder, data, data_len, r->decoded, LIVE_AUDIO_FRAMES);
+    if (frames <= 0) return;
+    const INT_PCM *pcm = r->decoded;
 
     pthread_mutex_lock(&r->lock);
-    for (int i = 0; i < ELD_FRAME_SAMPLES; i++) {
+    for (int i = 0; i < frames; i++) {
         if (r->ring_fill == RING_FRAMES) {
             /* Full: drop the oldest frame */
             r->ring_read = (r->ring_read + 1) % RING_FRAMES;
@@ -223,30 +229,27 @@ static void audio_renderer_webos_render_buffer(audio_renderer_t *renderer, raop_
  * remote keeps working alongside. At connect iOS asks for the current volume
  * (get_volume); the answer puts the slider at the TV's place on the curve.
  */
-#define IOS_VOLUME_STEPS 16
-#define IOS_VOLUME_STEP_DB (30.0f / IOS_VOLUME_STEPS)
-#define IOS_MIN_DB -30.0f
-#define IOS_MUTE_DB -144.0f
+/* The RTSP thread and the TV volume watcher both use this state. */
+static pthread_mutex_t volume_lock = PTHREAD_MUTEX_INITIALIZER;
+static tv_volume_t volume_state;
 
-static const int tv_volume_curve[IOS_VOLUME_STEPS + 1] = {
-    0, 1, 2, 4, 6, 8, 10, 13, 17, 22, 28, 35, 43, 54, 66, 82, 100
-};
-
-/* The point on the curve nearest to a TV volume */
-static int curve_position(int tv_volume) {
-    int best = 0;
-    for (int i = 1; i <= IOS_VOLUME_STEPS; i++)
-        if (abs(tv_volume_curve[i] - tv_volume) < abs(tv_volume_curve[best] - tv_volume))
-            best = i;
-    return best;
+static long long volume_now(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000LL + ts.tv_nsec / 1000000;
 }
 
-static float volume_ref;        /* iOS volume that matches the TV's current volume */
-static int volume_ref_set, volume_muted;
-
 void audio_renderer_webos_session_end(void) {
-    volume_ref_set = 0;
-    volume_muted = 0;
+    pthread_mutex_lock(&volume_lock);
+    memset(&volume_state, 0, sizeof(volume_state));
+    pthread_mutex_unlock(&volume_lock);
+}
+
+int webos_volume_changed(int volume, int muted, float *db) {
+    pthread_mutex_lock(&volume_lock);
+    int report = tv_volume_event(&volume_state, volume, muted, volume_now(), db);
+    pthread_mutex_unlock(&volume_lock);
+    return report;
 }
 
 /* One bus call (webos_bus.c); returns the first line of the reply in out. */
@@ -274,37 +277,41 @@ static void tv_set_muted(int muted) {
 static float audio_renderer_webos_get_volume(audio_renderer_t *renderer) {
     (void)renderer;
     int tv = tv_get_volume();
+    pthread_mutex_lock(&volume_lock);
     int position = tv < 0 ? IOS_VOLUME_STEPS / 2 : curve_position(tv);
-    volume_ref = IOS_MIN_DB + position * IOS_VOLUME_STEP_DB;
-    volume_ref_set = 1;
-    volume_muted = 0;
-    printf("[webos-audio] TV volume %d: reporting %.2f dB to iOS\n", tv, volume_ref);
+    volume_state.ref = IOS_MIN_DB + position * IOS_VOLUME_STEP_DB;
+    volume_state.ref_set = 1;
+    volume_state.muted = 0;
+    if (tv > 0) tv_volume_agree(&volume_state, tv, 0);    /* the sender now knows */
+    float db = volume_state.ref;
+    pthread_mutex_unlock(&volume_lock);
+    printf("[webos-audio] TV volume %d: reporting %.2f dB to iOS\n", tv, db);
     fflush(stdout);
-    return volume_ref;
+    return db;
 }
 
 /* AirPlay volume: 0 dB (max) down to -30 dB, -144 for mute */
-static void audio_renderer_webos_set_volume(audio_renderer_t *renderer, float volume) {
-    (void)renderer;
+static void set_volume_locked(float volume) {
+    if (tv_volume_echo(&volume_state, volume, volume_now())) return;
     if (volume <= IOS_MUTE_DB + 1.0f) {
-        if (!volume_muted) tv_set_muted(1);
-        volume_muted = 1;
+        if (tv_volume_mute(&volume_state)) tv_set_muted(1);
         return;
     }
-    if (volume_muted) {
+    if (volume_state.muted) {
         tv_set_muted(0);        /* then step from the volume before muting */
-        volume_muted = 0;
+        volume_state.muted = 0;
+        volume_state.agreed_muted = 0;
     }
-    if (!volume_ref_set) {
-        volume_ref = volume;
-        volume_ref_set = 1;
+    if (!volume_state.ref_set) {
+        volume_state.ref = volume;
+        volume_state.ref_set = 1;
         printf("[webos-audio] iOS volume %.1f dB (not queried at connect), TV volume left as is\n", volume);
         fflush(stdout);
         return;
     }
-    int steps = (int)roundf((volume - volume_ref) / IOS_VOLUME_STEP_DB);
+    int steps = (int)roundf((volume - volume_state.ref) / IOS_VOLUME_STEP_DB);
     if (steps == 0) return;
-    volume_ref += steps * IOS_VOLUME_STEP_DB;
+    volume_state.ref += steps * IOS_VOLUME_STEP_DB;
     int current = tv_get_volume();
     if (current < 0) return;
     int from = curve_position(current);
@@ -317,8 +324,18 @@ static void audio_renderer_webos_set_volume(audio_renderer_t *renderer, float vo
     char payload[64], reply[256];
     snprintf(payload, sizeof(payload), "{\"volume\":%d}", target);
     luna_call("luna://com.webos.audio/setVolume", payload, reply, sizeof(reply));
+    tv_volume_agree(&volume_state, target, 0);
     printf("[webos-audio] iOS volume %.1f dB: TV volume %d -> %d\n", volume, current, target);
     fflush(stdout);
+}
+
+static void audio_renderer_webos_set_volume(audio_renderer_t *renderer, float volume) {
+    (void)renderer;
+    pthread_mutex_lock(&volume_lock);
+    if (volume_state.agreed) fprintf(stderr, "[volume] sender asks for %.1f dB\n", volume);
+    set_volume_locked(volume);
+    volume_state.set_at = volume_now();
+    pthread_mutex_unlock(&volume_lock);
 }
 
 static void audio_renderer_webos_flush(audio_renderer_t *renderer) {
@@ -337,7 +354,7 @@ static void audio_renderer_webos_destroy(audio_renderer_t *renderer) {
         pthread_join(r->thread, NULL);
     }
     aacEncClose(&r->encoder);
-    aacDecoder_Close(r->decoder);
+    live_audio_free(r->decoder);
     pthread_mutex_destroy(&r->lock);
     free(r);
 }
@@ -345,6 +362,7 @@ static void audio_renderer_webos_destroy(audio_renderer_t *renderer) {
 static const audio_renderer_funcs_t audio_renderer_webos_funcs = {
     .start = audio_renderer_webos_start,
     .render_buffer = audio_renderer_webos_render_buffer,
+    .set_format = audio_renderer_webos_set_format,
     .set_volume = audio_renderer_webos_set_volume,
     .get_volume = audio_renderer_webos_get_volume,
     .flush = audio_renderer_webos_flush,

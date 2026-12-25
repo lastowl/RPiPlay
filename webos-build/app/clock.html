@@ -7,12 +7,18 @@ html, body { margin: 0; background: #000; color: #fff; overflow: hidden; }
 #s, #m { font: bold 30vw/1.1 monospace; text-align: center; }
 #s { margin-top: 15vh; }
 #r { margin-top: 5vh; font: 5vw sans-serif; color: #888; text-align: center; }
+#bar { height: 6vh; width: 16vw; background: #38cfe0; margin-top: 4vh; }
+@media (orientation:landscape) {
+    #s,#m { float:left; width:50%; font-size:min(18vw,40vh); margin-top:12vh; }
+    #r { clear:both; margin-top:0; font-size:6vh; }
+}
 </style>
 </head>
 <body>
 <div id="s">---</div>
 <div id="m">---</div>
 <div id="r">syncing...</div>
+<div id="bar"></div>
 <script>
 /*
  * Latency test page, served by RPiPlay at http://<tv>:7737/clock when it
@@ -47,10 +53,19 @@ var s = document.getElementById("s"), m = document.getElementById("m"), r = docu
 syncClock("/time", function (off, rtt) {
     if (off === null) { r.textContent = "sync failed"; return; }
     r.textContent = "synced, rtt " + rtt.toFixed(1) + " ms";
+    var start = tick(), count = 0, bar = document.getElementById("bar");
     (function frame() {
         var t = tick() + off;
         s.textContent = pad3((t / 1000) % 1000);
         m.textContent = pad3(t % 1000);
+        bar.style.transform = "translateX(" + (42 + 42 * Math.sin(t/270)) + "vw)";
+        count++;
+        if (tick()-start >= 2000) {
+            r.textContent = "RTT " + rtt.toFixed(1) + " ms / " +
+                (1000*count/(tick()-start)).toFixed(1) + " fps";
+            start = tick();
+            count = 0;
+        }
         requestAnimationFrame(frame);
     })();
 });

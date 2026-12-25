@@ -3,6 +3,10 @@ set -e
 
 # Cross-compile RPiPlay for LG webOS 2.x (ARM soft-float, glibc 2.19)
 # Run from the RPiPlay root directory: ./webos-build/build.sh
+# Optional ALAC: first run webos-build/buffered_alac_build.sh and then
+# RPIPLAY_WITH_ALAC=1 ./webos-build/build.sh
+# For the music test TV only, also set RPIPLAY_MUSIC_TEST=1 to enable
+# the music backend at startup without editing the installed supervisor.
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -12,18 +16,34 @@ OUTPUT_DIR="$SCRIPT_DIR/output"
 echo "=== Building RPiPlay for webOS ==="
 echo "Root: $ROOT_DIR"
 
-# Rebuild Docker image
-echo "=== Building Docker cross-compilation environment ==="
-docker build -t "$BUILD_IMAGE" "$SCRIPT_DIR"
+# Lab packages share the FDK cache, but have their own binary directory.
+BINARY_DIR="$OUTPUT_DIR"
+if [ "${RPIPLAY_PACKAGE_INTEGRATED:-0}" = 1 ]; then
+    BINARY_DIR="$OUTPUT_DIR/integrated"
+    RPIPLAY_WITH_ALAC=1
+    RPIPLAY_MUSIC_TEST=1
+    RPIPLAY_MUSIC_VERSION_TEST=1
+fi
+if [ "${RPIPLAY_SMP_LIVE:-0}" = 1 ]; then BINARY_DIR="$OUTPUT_DIR/native-live"; fi
+mkdir -p "$BINARY_DIR"
 
-mkdir -p "$OUTPUT_DIR"
+if [ "${RPIPLAY_CACHED_BUILDER:-0}" != 1 ]; then
+    echo "=== Building Docker cross-compilation environment ==="
+    docker build -t "$BUILD_IMAGE" "$SCRIPT_DIR"
+fi
 
 # Run the build inside Docker
 # Mount tv-sysroot so we can link against the TV's actual glibc 2.19
-docker run --rm \
+docker run --rm --network none --pull never \
+    -e "RPIPLAY_PACKAGE_INTEGRATED=${RPIPLAY_PACKAGE_INTEGRATED:-0}" \
+    -e "RPIPLAY_SMP_LIVE=${RPIPLAY_SMP_LIVE:-0}" \
+    -e "RPIPLAY_MUSIC_VERSION_TEST=${RPIPLAY_MUSIC_VERSION_TEST:-0}" \
+    -e "RPIPLAY_MUSIC_TEST=${RPIPLAY_MUSIC_TEST:-0}" \
+    -e "RPIPLAY_WITH_ALAC=${RPIPLAY_WITH_ALAC:-0}" \
     -v "$ROOT_DIR:/src:ro" \
     -v "$SCRIPT_DIR:/webos:ro" \
     -v "$OUTPUT_DIR:/output" \
+    -v "$BINARY_DIR:/bin-out" \
     "$BUILD_IMAGE" \
     bash -c '
 set -e
@@ -57,8 +77,31 @@ INC="$INC $GST_CFLAGS"
 # 64-bit symbols that the SDK glibc 2.12 does not have
 DEFS="-DSTANDALONE -D__STDC_CONSTANT_MACROS -D__STDC_LIMIT_MACROS"
 DEFS="$DEFS -DTARGET_POSIX -D_LINUX -D_REENTRANT"
-DEFS="$DEFS -DHAS_GSTREAMER_RENDERER -DHAS_DUMMY_RENDERER"
+DEFS="$DEFS -DRPIPLAY_OMX_AUDIO -DRPIPLAY_WEBOS -DHAS_GSTREAMER_RENDERER -DHAS_DUMMY_RENDERER"
 DEFS="$DEFS -DOPENSSL_API_COMPAT=0x10101000L"
+if [ "$RPIPLAY_PACKAGE_INTEGRATED" = 1 ]; then
+    DEFS="$DEFS -DRPIPLAY_ROOT_ONLY -DRPIPLAY_DACP -DRPIPLAY_CLASSIC"
+fi
+
+ALAC_LIBS=""
+if [ "$RPIPLAY_WITH_ALAC" = 1 ]; then
+    ALAC_DIR=/webos/output/alac
+    for path in include/libavcodec/avcodec.h lib/libavcodec.a lib/libavutil.a; do
+        if [ ! -f "$ALAC_DIR/$path" ]; then
+            echo "Missing $ALAC_DIR/$path. Run webos-build/buffered_alac_build.sh first." >&2
+            exit 1
+        fi
+    done
+    DEFS="$DEFS -DRPIPLAY_WITH_ALAC"
+    if [ "$RPIPLAY_MUSIC_TEST" = 1 ]; then
+        DEFS="$DEFS -DRPIPLAY_MUSIC_TEST"
+        if [ "$RPIPLAY_MUSIC_VERSION_TEST" = 1 ]; then
+            DEFS="$DEFS -DRPIPLAY_MUSIC_VERSION_DEFAULT"
+        fi
+    fi
+    # Link libatomic statically so the TV needs no extra system library.
+    ALAC_LIBS="$ALAC_DIR/lib/libavcodec.a $ALAC_DIR/lib/libavutil.a -Wl,-Bstatic -latomic -Wl,-Bdynamic"
+fi
 
 # Compile playfair
 echo "  playfair..."
@@ -113,56 +156,49 @@ fi
 cp $FDK_CACHE/*.o $WORKDIR/obj/
 
 echo "  webos renderers..."
+binary=/bin-out/rpiplay
+if [ "$RPIPLAY_SMP_LIVE" = 1 ]; then
+    DEFS="$DEFS -DRPIPLAY_SMP_LIVE"
+    $CC $CFLAGS $DEFS $INC -I/webos -c /webos/smp_live.c -o $WORKDIR/obj/smp_live.o
+fi
+$CC $CFLAGS $DEFS $INC -I/webos -c /webos/mirror_profile.c -o $WORKDIR/obj/mirror_profile.o
 $CC $CFLAGS $DEFS $INC -I/webos -c /webos/video_renderer_webos.c -o $WORKDIR/obj/video_renderer_webos.o
 $CC $CFLAGS $DEFS $INC -I/webos $FDK_INC -c /webos/audio_renderer_webos.c -o $WORKDIR/obj/audio_renderer_webos.o
+$CC $CFLAGS $DEFS $INC -I/webos $FDK_INC -c /webos/buffered_decode.c -o $WORKDIR/obj/buffered_decode.o
+$CC $CFLAGS $DEFS $INC -I/webos $FDK_INC -I/webos/output/alac/include -c /webos/live_audio.c -o $WORKDIR/obj/live_audio.o
+
+$CC $CFLAGS $DEFS $INC -I/webos -c /webos/buffered_output.c -o $WORKDIR/obj/buffered_output.o
+$CC $CFLAGS $DEFS $INC -I/webos -c /webos/buffered_player.c -o $WORKDIR/obj/buffered_player.o
+$CC $CFLAGS $DEFS $INC -I/webos -c /webos/buffered_worker.c -o $WORKDIR/obj/buffered_worker.o
+$CC $CFLAGS $DEFS $INC -I/webos -c /webos/buffered_sink.c -o $WORKDIR/obj/buffered_sink.o
+$CC $CFLAGS $DEFS $INC -I/webos -c /webos/music_status.c -o $WORKDIR/obj/music_status.o
+$CC $CFLAGS $DEFS $INC -I/webos -c /webos/volume_watch.c -o $WORKDIR/obj/volume_watch.o
+if [ "$RPIPLAY_WITH_ALAC" = 1 ]; then
+    $CC $CFLAGS $DEFS $INC -I/webos -isystem "$ALAC_DIR/include" -c /webos/buffered_alac.c -o $WORKDIR/obj/buffered_alac.o
+    $CC $CFLAGS $DEFS $INC -I/webos -isystem "$ALAC_DIR/include" -c /webos/realtime_music.c -o $WORKDIR/obj/realtime_music.o
+    $CC $CFLAGS $DEFS $INC -I/webos -isystem "$ALAC_DIR/include" -c /webos/realtime_view.c -o $WORKDIR/obj/realtime_view.o
+fi
 
 # Compile glibc compat shims (getentropy, explicit_bzero for glibc <2.25)
 echo "  glibc compat shims..."
 $CC $CFLAGS -c /webos/glibc_compat.c -o $WORKDIR/obj/glibc_compat.o
 $CC $CFLAGS $DEFS $INC -I/webos -std=gnu99 -c /webos/webos_bus.c -o $WORKDIR/obj/webos_bus.o
+$CC $CFLAGS $DEFS $INC -I/webos -std=gnu99 -c /webos/dial.c -o $WORKDIR/obj/dial.o
 
 # Compile main
 echo "  main..."
 $CXX $CXXFLAGS $DEFS $INC -c /src/rpiplay.cpp -o $WORKDIR/obj/rpiplay.o
 
-# Create stub ARM shared libraries that export GStreamer/glib symbols.
-# These provide link-time resolution so the linker creates proper PLT entries.
-# At runtime on the TV, the real libraries provide the actual implementations.
-echo "=== Creating stub libraries ==="
-mkdir -p /deps/stub-libs
-
-# Collect all undefined GStreamer/glib symbols from our object files
-arm-webos-linux-gnueabi-nm -u $WORKDIR/obj/*.o 2>/dev/null \
-    | grep "U " | sed "s/.*U //" | sort -u \
-    | grep -E "^(gst_|g_type_|g_object_|g_error_|_gst_|GST_)" > /tmp/gst_syms.txt
-
-echo "  Found $(wc -l < /tmp/gst_syms.txt) GStreamer/glib symbols to stub"
-
-# Generate C source with stub implementations for all symbols
-# _gst_buffer_type is a variable (GType), not a function — handle separately
-{
-    while IFS= read -r sym; do
-        if [ "$sym" = "_gst_buffer_type" ]; then
-            echo "unsigned long _gst_buffer_type = 0;"
-        else
-            echo "void ${sym}(void) {}"
-        fi
-    done < /tmp/gst_syms.txt
-} > /tmp/gst_stubs.c
-
-for lib in gstreamer-1.0 gstapp-1.0 gstvideo-1.0 gobject-2.0 glib-2.0; do
-    $CC $CFLAGS -shared /tmp/gst_stubs.c -o /deps/stub-libs/lib${lib}.so \
-        -Wl,-soname,lib${lib}.so.0 -nostdlib
-    echo "  created stub lib${lib}.so (with real symbol exports)"
-done
+. /webos/gst-stubs.sh
 
 echo "=== Linking (SDK: glibc 2.12, static libstdc++/libgcc) ==="
 
 # Link order matters: objects, then static libs (OpenSSL, libplist), the
 # GStreamer stubs (--no-as-needed keeps NEEDED entries so the TV resolves
 # them at runtime), then the maths/pthread/dl system libs.
-$CXX $CFLAGS -o /output/rpiplay \
+$CXX $CFLAGS -o "$binary" \
     $WORKDIR/obj/*.o \
+    $ALAC_LIBS \
     -L$OPENSSL_DIR/lib -lcrypto \
     -L$PLIST_DIR/lib -lplist-2.0 \
     -L/deps/stub-libs -Wl,--no-as-needed \
@@ -174,19 +210,22 @@ $CXX $CFLAGS -o /output/rpiplay \
 echo ""
 echo "=== Build complete ==="
 # `file` is not in the ubuntu image; readelf is (and says more)
-arm-webos-linux-gnueabi-readelf -h /output/rpiplay | grep -E "Magic|Machine|Type"
-arm-webos-linux-gnueabi-size /output/rpiplay
+arm-webos-linux-gnueabi-readelf -h "$binary" | grep -E "Magic|Machine|Type"
+arm-webos-linux-gnueabi-size "$binary"
 echo ""
 echo "=== Dynamic dependencies ==="
-arm-webos-linux-gnueabi-readelf -d /output/rpiplay | grep NEEDED
+arm-webos-linux-gnueabi-readelf -d "$binary" | grep NEEDED
 echo ""
 echo "=== Glibc version requirements ==="
-arm-webos-linux-gnueabi-readelf -V /output/rpiplay 2>/dev/null | grep -A1 "Version:" || echo "(none found)"
-arm-webos-linux-gnueabi-objdump -T /output/rpiplay 2>/dev/null | grep GLIBC | sort -t@ -k2 -V | tail -20 || true
+arm-webos-linux-gnueabi-readelf -V "$binary" 2>/dev/null | grep -A1 "Version:" || echo "(none found)"
+arm-webos-linux-gnueabi-objdump -T "$binary" 2>/dev/null | grep GLIBC | sort -t@ -k2 -V | tail -20 || true
 '
 
 
 echo ""
 echo "=== Output ==="
-ls -la "$OUTPUT_DIR/rpiplay"
-echo "Binary ready at: $OUTPUT_DIR/rpiplay"
+ls -la "$BINARY_DIR/rpiplay"
+echo "Binary ready at: $BINARY_DIR/rpiplay"
+if [ "${RPIPLAY_PACKAGE_INTEGRATED:-0}" = 1 ]; then
+    bash "$SCRIPT_DIR/build-classic.sh"
+fi

@@ -47,6 +47,9 @@ int pairing_session_handshake(pairing_session_t *session, const unsigned char ec
 int pairing_session_get_public_key(pairing_session_t *session, unsigned char ecdh_key[X25519_KEY_SIZE]);
 int random_pin();
 int pairing_session_get_signature(pairing_session_t *session, unsigned char signature[PAIRING_SIG_SIZE]);
+void pairing_session_set_ecdh_secret(pairing_session_t *session, const unsigned char secret[X25519_KEY_SIZE]);
+/* Sign arbitrary data with the accessory's long-term Ed25519 key (HAP pair-setup M6 / pair-verify M2). */
+void pairing_sign(pairing_t *pairing, unsigned char signature[PAIRING_SIG_SIZE], const unsigned char *data, size_t len);
 int pairing_session_finish(pairing_session_t *session, const unsigned char signature[PAIRING_SIG_SIZE]);
 void pairing_session_destroy(pairing_session_t *session);
 

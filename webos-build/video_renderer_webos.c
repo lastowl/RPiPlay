@@ -11,9 +11,21 @@
  * Must run in the real rootfs (not the dev-mode jail) for luna-send to work.
  */
 
-#include "video_renderer.h"
+#include "video_renderer_webos.h"
+#include "music_status.h"
 #include "webos_av.h"
+#ifdef RPIPLAY_SMP_LIVE
+#include "smp_live.h"
+#endif
+#include "photo_orientation.h"
+#include "mirror_test.h"
+#include "mirror_ts.h"
+#include "mirror_ready.h"
+#include "hevc_timing.h"
 #include <assert.h>
+#include <math.h>
+#include <errno.h>
+#define PHOTO_SLOTS 3
 #include <stdlib.h>
 #include <gst/gst.h>
 #include <gst/app/gstappsrc.h>
@@ -32,30 +44,24 @@
 #include <linux/input.h>
 #include <sys/stat.h>
 #include <sys/socket.h>
+#include "mirror_pad.h"
+#include <sys/wait.h>
+#include <grp.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 
 #define APP_ID "com.rpiplay.airplay"
 #define UDP_PORT 5000
 
-/* iOS sends an IDR only when mirroring starts (or the picture changes a
- * lot), so the TV decoder must be running before the stream begins. On a new
- * connection we launch the app and hold the connection (conn_init runs on
- * the RAOP HTTP thread, so iOS just waits) until the TV pipeline has bound
- * its port and had TV_SETTLE_MS to start up.
- *
- * As a fallback for streams that start anyway, the codec config and every
- * frame since the last IDR are kept and replayed ("primed") when the TV
+/* Launch on the first mirrored buffer. iOS may send only one keyframe
+ * during startup, so cache the codec config and every frame since the
+ * last IDR. Replay this group ("prime") once the new TV pipeline
  * becomes ready. A replay is repeated only if the TV shows nothing: with an
  * audio track the TV plays every replayed frame in A/V sync mode, so repeated
  * replays queue up seconds of stale video. */
 #define GOP_MAX_BUFFERS 600
 #define GOP_MAX_BYTES (8 * 1024 * 1024)
-#define TV_SETTLE_MS 1000
-#define REPLAY_SETTLE_MS 300       /* the same for a restarted pipeline */
 #define TV_READY_POLL_MS 100
-#define TV_READY_TIMEOUT_SECONDS 10
-#define STALE_SOCKET_WAIT_MS 3000
 #define STATS_SECONDS 5
 #define APP_EVENT_PORT 7737        /* must match EVENT_PORT in app/index.html */
 /* After a replay the TV reports videoInfo/"playing" within ~0.3 s when it
@@ -81,6 +87,11 @@ static volatile sig_atomic_t prime_requested = 0;
 static void usr1_handler(int sig) {
     (void)sig;
     prime_requested = 1;    /* kill -USR1 <pid> replays the GOP, for debugging */
+}
+
+static void usr2_handler(int sig) {
+    (void)sig;
+    prime_requested = 2;    /* kill -USR2 <pid> restarts the player with no GOP: needs a new keyframe */
 }
 
 static void crash_handler(int sig, siginfo_t *info, void *ctx) {
@@ -132,23 +143,30 @@ static void crash_handler(int sig, siginfo_t *info, void *ctx) {
     _exit(128 + sig);
 }
 
-static void term_handler(int sig) {
-    _exit(0);
-}
-
 typedef struct video_renderer_webos_s {
     video_renderer_t base;
     GstElement *appsrc, *audio_appsrc, *rtp_sink, *pipeline;
     GstClock *clock;
     pthread_mutex_t lock;
+    mirror_pad_t pad;
     int udp_fd;                /* RTP to the TV pipeline */
     long long send_due_us;     /* pacing: when the bytes sent so far are due */
 
     int connections;
     int app_launched;
+#ifdef RPIPLAY_SMP_LIVE
+    smp_live *live;
+#endif
+    int hevc;
+    int mirror_probe_active;
+    int mirror_failed;
+    int fast_ts;              /* own AVC transport and exact video PES lengths; default */
+    mirror_ts_t transport;
+    int timed_replay;          /* preserve UHD30 startup frame timing */
+    GstClockTime last_video_pts;
     int tv_ready;              /* TV pipeline bound to UDP_PORT and settled */
     long long launch_ms;       /* when the app was last (re)launched */
-    long long bound_ms;        /* when the port was first seen bound, 0 if not yet */
+    mirror_ready_t ready;
     unsigned long stale_inode; /* socket of the pipeline being replaced, 0 once closed */
     int restart_pending;       /* size changed while a pipeline was starting */
     long long primed_ms;       /* when the GOP was replayed to the current pipeline, 0 if not */
@@ -156,6 +174,7 @@ typedef struct video_renderer_webos_s {
     int replays;               /* extra replays to the current pipeline */
     int tv_showing;            /* the app reported umediaserver "playing" */
     int need_idr;              /* nothing decodable cached; wait for the next IDR */
+    long long key_wait_ms;     /* when the wait for a new IDR began, or 0 */
     int gop_valid;             /* gop[0] is an IDR */
 
     /* Debug: with RPIPLAY_DUMP_DIR set, each prime and the frames after it
@@ -165,11 +184,41 @@ typedef struct video_renderer_webos_s {
     long long last_ready_check;
 
     /* Stats, logged every STATS_SECONDS while streaming */
-    time_t last_stats;
+    long long last_stats, input_start;
+    long long mirror_over;      /* us, when the picture ended, 0 while there is one */
+    unsigned input_count;
+    int audio_level_buffers;
     unsigned video_pushed, audio_pushed;
+    unsigned audio_dropped;    /* audio frames dropped because the app-src was behind */
 
     int width, height;         /* size the TV player is launched with */
     int stream_width, stream_height; /* current H.264 picture size */
+    int play_url_mode;         /* /play URL mode instead of miracast */
+    char play_url[1024];
+    video_owner_t owner;
+    music_status_t music;
+    webos_music_snapshot_t music_snapshot;
+    GstBuffer *photo;
+    unsigned orientation;
+    struct {
+        GstBuffer *bytes;
+        unsigned orientation;
+        video_owner_t owner;
+        char key[128];
+    } photos[PHOTO_SLOTS];
+    unsigned photo_next;
+    video_status_t status;
+    char token[33];
+    int fractional, rate;
+    unsigned serial;
+    char tracks[512];           /* JSON choice for the page, "" for none */
+    unsigned tracks_serial;     /* the same choice may be made again */
+    video_tracks_t playing_tracks;      /* what the page says it plays */
+    double seek;
+    long long last_update, seek_until;
+    pid_t hls_pid;
+    int hls_fd;
+    double play_start;
     GstBuffer *sps_pps;        /* last codec config (frame_type 0) */
     GstBuffer *gop[GOP_MAX_BUFFERS];
     int gop_count;
@@ -187,6 +236,8 @@ static long long now_us(void) {
 static long long now_ms(void) {
     return now_us() / 1000;
 }
+
+#include "music_saver.h"
 
 static void luna_send(const char *uri, const char *payload) {
     char result[256];
@@ -211,6 +262,13 @@ static int screen_is_off(void) {
         return 0;
     /* "Screen Off" on webOS 2; "ScreenOff"-style spellings elsewhere */
     return strstr(out, "\"Screen Off\"") || strstr(out, "\"ScreenOff\"") || strstr(out, "\"Screen_Off\"");
+}
+
+/* LG's screensaver is an app in a window above ours, and turnOnScreen only
+ * works from "Screen Off", so it must be closed to show anything. */
+static void close_screensaver(void) {
+    if (webos_bus_helper()) return;   /* closeByAppId needs root */
+    luna_send("luna://com.webos.applicationManager/closeByAppId", "{\"id\":\"com.webos.app.screensaver\"}");
 }
 
 static void wake_screen(void) {
@@ -365,21 +423,209 @@ void webos_show_pin(const char *pin) {
     }
     snprintf(payload, sizeof(payload), "{\"id\":\"" APP_ID "\",\"params\":{\"pin\":\"%s\"}}",
              pin && ok ? pin : "");
-    if (pin && ok) wake_screen();
+    if (pin && ok) {
+        wake_screen();
+        close_screensaver();
+    }
     luna_send("luna://com.webos.applicationManager/launch", payload);
 }
 
+static void json_escape(char *dst, size_t cap, const char *src) {
+    size_t o = 0;
+    for (; src && *src && o + 2 < cap; src++) {
+        if (*src == '"' || *src == '\\')
+            dst[o++] = '\\';
+        dst[o++] = *src;
+    }
+    dst[o] = 0;
+}
+
+static void stop_hls(video_renderer_webos_t *r) {
+    if (!r->hls_pid) return;
+    close(r->hls_fd);
+    pid_t pid = r->hls_pid;
+    r->hls_pid = 0;
+    for (int i = 0; i < 10; i++) {
+        int rc = waitpid(pid, NULL, WNOHANG);
+        if (rc == pid || (rc < 0 && errno == ECHILD)) return;
+        usleep(10000);
+    }
+    kill(pid, SIGKILL);
+    while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+}
+
+/* An administrator may opt in one additional LAN media origin, e.g. a
+ * separate HTTP server used by iPhone Safari. Never follow a host supplied
+ * solely by the phone. Pass the validated literal to the same-origin helper. */
+static int configured_hls_origin(const char *dir, const char *url, char *ip) {
+    char path[1100], origin[64], host[INET_ADDRSTRLEN], port[6], extra;
+    snprintf(path, sizeof(path), "%s/hls-origin", dir);
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return 0;
+    struct stat st;
+    ssize_t n = -1;
+    if (!fstat(fd, &st) && S_ISREG(st.st_mode) && !st.st_uid &&
+        !(st.st_mode & 022) && st.st_size > 0 && st.st_size < sizeof(origin))
+        n = read(fd, origin, st.st_size);
+    close(fd);
+    if (n <= 0 || n != st.st_size || memchr(origin, 0, n)) return 0;
+    if (origin[n-1] == '\n') n--;
+    origin[n] = 0;
+    if (sscanf(origin, "http://%15[0-9.]:%5[0-9]%c", host, port, &extra) != 2 ||
+        port[0] == '0' || atoi(port) < 1024 || atoi(port) > 65535 ||
+        strncmp(url, origin, n) || url[n] != '/') return 0;
+    struct in_addr addr;
+    if (inet_pton(AF_INET, host, &addr) != 1) return 0;
+    uint32_t a = ntohl(addr.s_addr);
+    if ((a >> 24) != 10 && (a >> 20) != 0xac1 && (a >> 16) != 0xc0a8) return 0;
+    strcpy(ip, host);
+    return 1;
+}
+
+/* A video that only the sender can read comes through our own relay, fcup.js. */
+static int relay_url(const char *url) {
+    int port = 0, end = 0;
+    char token[33];
+    return sscanf(url, "http://127.0.0.1:%5d/%32[0-9a-f]/0.m3u8%n", &port, token, &end) == 2 &&
+           port >= 1024 && port <= 65535 && strlen(token) == 32 && end && !url[end];
+}
+
+/* A link whose name says it is something else than a playlist. Others, like
+ * /play?id=1 or stream.php, can be one, and the helper looks at the content. */
+static int named_media(const char *url, size_t n) {
+    static const char *const type[] = {"mp4", "m4v", "mov", "m4a", "mp3", "aac", "wav", "flac", "ts", "m2ts",
+        "mkv", "webm", "avi", "mpg", "mpeg", "3gp", "ogg", "mpd", "jpg", "jpeg", "png"};
+    size_t dot = n;
+    while (dot && url[dot-1] != '.' && url[dot-1] != '/') dot--;
+    if (!dot || url[dot-1] != '.') return 0;
+    for (size_t i = 0; i < sizeof(type)/sizeof(*type); i++)
+        if (strlen(type[i]) == n-dot && !strncasecmp(url+dot, type[i], n-dot)) return 1;
+    return 0;
+}
+
+/* A video file may be fragmented, which LG's player cannot read. */
+static int film(const char *url, size_t n) {
+    return n >= 4 && (!strncasecmp(url+n-4, ".mp4", 4) || !strncasecmp(url+n-4, ".m4v", 4) || !strncasecmp(url+n-4, ".mov", 4));
+}
+
+/* The web player asks for the
+ * result asynchronously so segment indexing never blocks AirPlay controls. */
+static int start_hls(video_renderer_webos_t *r) {
+    char ip[INET_ADDRSTRLEN], prefix[40], dir[1024], request[1100], reply[16];
+    /* The helper reads from a sender over IPv4 only. For an IPv6 sender it
+     * still takes https and the configured origin, which name no sender. */
+    if (!r->token[0] || (r->owner.length != 4 && r->owner.length != 16)) return 0;
+    prefix[0] = 0;
+    if (r->owner.length == 4) {
+        if (r->owner.peer[0] == 127 || !inet_ntop(AF_INET, r->owner.peer, ip, sizeof(ip))) return 0;
+        snprintf(prefix, sizeof(prefix), "http://%s:", ip);
+    }
+    int relay = relay_url(r->play_url);
+    int from_sender = prefix[0] && !strncmp(r->play_url, prefix, strlen(prefix));
+    size_t n = strcspn(r->play_url, "?#");
+    int tls = !strncmp(r->play_url, "https://", 8);
+    /* Only inspect clear M4A served directly by the connected sender. */
+    int m4a = !tls && n >= 4 && !strncasecmp(r->play_url+n-4, ".m4a", 4) && from_sender;
+    if ((!tls && strncmp(r->play_url, "http://", 7)) || n < 5 ||
+        (!m4a && !((tls || from_sender) && film(r->play_url, n)) && named_media(r->play_url, n)) || strpbrk(r->play_url, "\r\n")) return 0;
+    ssize_t len = readlink("/proc/self/exe", dir, sizeof(dir)-10);
+    if (len <= 0 || len >= sizeof(dir)-10) return 0;
+    dir[len] = 0;
+    char *slash = strrchr(dir, '/');
+    if (!slash) return 0;
+    strcpy(slash, "/perch");
+    if (tls) strcpy(ip, "https");
+    else if (relay) strcpy(ip, "127.0.0.1");
+    else if (!from_sender && !configured_hls_origin(dir, r->play_url, ip)) return 0;
+    int pair[2];
+    long limit = sysconf(_SC_OPEN_MAX);
+    if (limit < 0 || socketpair(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC, 0, pair)) return 0;
+    /* "Digital Sound Out: Auto" hands Dolby to the sound system undecoded. */
+    char sound[512] = {0};
+    int dolby = webos_bus_call("luna://com.webos.settingsservice/getSystemSettings",
+                               "{\"category\":\"sound\",\"keys\":[\"soundOutputDigital\"]}",
+                               sound, sizeof(sound), 800) && strstr(sound, "\"auto\"");
+    pid_t pid = fork();
+    if (!pid) {
+        if (dup2(pair[1], 0) < 0 || dup2(pair[1], 1) < 0) _exit(126);
+        for (int fd = 3; fd < limit; fd++) close(fd);
+        if (!getuid() && (setgroups(0,NULL) || setgid(65534) || setuid(65534))) _exit(126);
+        if (chdir(dir)) _exit(126);
+        execl("/usr/bin/node", "node", "hls-ts.js", ip, dolby ? "dolby" : (char *)NULL, (char *)NULL);
+        _exit(127);
+    }
+    close(pair[1]);
+    if (pid < 0) { close(pair[0]); return 0; }
+    r->hls_pid = pid;
+    r->hls_fd = pair[0];
+    int size = snprintf(request, sizeof(request), "%s %s\n", r->token, r->play_url);
+    struct pollfd p = {pair[0], POLLIN, 0};
+    if (send(pair[0], request, size, MSG_NOSIGNAL) == size && poll(&p, 1, 1500) > 0) {
+        len = recv(pair[0], reply, sizeof(reply)-1, 0);
+        if (len > 1 && reply[len-1] == '\n') {
+            reply[len-1] = 0;
+            int port = atoi(reply);
+            if (port >= 1024 && port <= 65535) return port;
+        }
+    }
+    stop_hls(r);
+    return 0;
+}
+
+static void send_mirror_packet(void *ctx, const unsigned char *packet, unsigned size) {
+    video_renderer_webos_t *r = ctx;
+    if (!pad_forward(&r->pad, packet, size)) send(r->udp_fd, packet, size, 0);
+}
+
 static void launch_app(video_renderer_webos_t *r) {
-    char payload[256];
+    char payload[2048];
     if (!r->width) {
         r->width = 1920;
         r->height = 1080;
     }
-    snprintf(payload, sizeof(payload),
-             "{\"id\":\"" APP_ID "\",\"params\":{\"udpPort\":%d,\"width\":%d,\"height\":%d,\"framerate\":30,"
-             "\"audioCodec\":\"%s\",\"audioRate\":%d,\"audioChannels\":%d,\"clock\":%s}}",
-             UDP_PORT, r->width, r->height, r->audio_appsrc ? "AAC" : "none",
-             WEBOS_AUDIO_RATE, WEBOS_AUDIO_CHANNELS, getenv("RPIPLAY_LATENCY_TEST") ? "true" : "false");
+    if (r->music.owner) {
+        snprintf(payload, sizeof(payload),
+                 "{\"id\":\"" APP_ID "\",\"params\":{\"musicToken\":\"%s\"}}", r->music.token);
+    } else if (r->photo) {
+        snprintf(payload, sizeof(payload),
+                 "{\"id\":\"" APP_ID "\",\"params\":{\"photoToken\":\"%s\"}}", r->token);
+    } else if (r->play_url_mode && r->play_url[0]) {
+        char esc[1200];
+        json_escape(esc, sizeof(esc), r->play_url);
+        snprintf(payload, sizeof(payload),
+                 "{\"id\":\"" APP_ID "\",\"params\":{\"testFile\":\"%s\",\"urlMode\":true,"
+                 "\"playbackToken\":\"%s\",\"hlsPort\":%d,\"fractional\":%d,\"startPosition\":%.6f,\"width\":%d,\"height\":%d}}",
+                 esc, r->token, start_hls(r), r->fractional, r->play_start, r->width, r->height);
+        printf("[webos-video] launching URL player: %s\n", r->play_url);
+        fflush(stdout);
+    } else {
+        enum mirror_probe profile = mirror_profile();
+        enum mirror_probe test = mirror_test_profile();
+        r->mirror_probe_active = test != MIRROR_NORMAL;
+        pad_open(&r->pad, r->hevc, r->stream_width, r->stream_height);
+        if (r->hevc || r->fast_ts) {
+            r->transport = (mirror_ts_t){ .send_packet = send_mirror_packet,
+                .ctx = r, .audio = r->audio_appsrc != NULL,
+                .avc = !r->hevc, .bounded_video = r->fast_ts };
+        }
+        int fps = (r->hevc || profile == MIRROR_HEVC60 || profile == MIRROR_QHD60 || profile == MIRROR_HD60 || profile == MIRROR_UHD60) ? 60 : 30;
+        /* By the stream, not the setting: after a quality change a sender keeps
+         * H.264 at the new size, whichever codec the new choice prefers. */
+        int uhd = !r->hevc &&
+                  (r->stream_width > 1920 || r->stream_height > 1920) &&
+                  (long long)r->stream_width * r->stream_height > 1920 * 1080;
+        r->timed_replay = r->hevc || r->fast_ts || (uhd && profile == MIRROR_UHD30);
+        int width = (uhd || r->hevc) ? 3840 : r->width;
+        int height = (uhd || r->hevc) ? 2160 : r->height;
+        printf("[webos-video] mirror player %dx%d fps=%d probe=%d\n",width,height,fps,test);
+        snprintf(payload, sizeof(payload),
+                 "{\"id\":\"" APP_ID "\",\"params\":{\"udpPort\":%d,\"width\":%d,\"height\":%d,\"framerate\":%d,"
+                 "\"mirrorCodec\":\"%s\",\"audioCodec\":\"%s\",\"audioRate\":%d,\"audioChannels\":%d,\"clock\":%s}}",
+                 UDP_PORT, width, height, fps, r->hevc ? "H265" : "H264", r->audio_appsrc ? "AAC" : "none",
+                 WEBOS_AUDIO_RATE, WEBOS_AUDIO_CHANNELS,
+                 (test || getenv("RPIPLAY_LATENCY_TEST")) ? "true" : "false");
+    }
+    close_screensaver();
     luna_send("luna://com.webos.applicationManager/launch", payload);
     r->app_launched = 1;
     r->tv_ready = 0;
@@ -388,7 +634,7 @@ static void launch_app(video_renderer_webos_t *r) {
     r->replays = 0;
     r->need_idr = 0;
     r->launch_ms = now_ms();
-    r->bound_ms = 0;
+    r->ready.inode = 0;  /* keep the retry budget across relaunch */
     r->stale_inode = 0;
     r->last_ready_check = 0;
 }
@@ -418,16 +664,32 @@ static int media_pipeline_running(void) {
 }
 
 static void close_app(video_renderer_webos_t *r) {
+    /* A photo, video or mirror replacing music revokes pending old polls. */
+    music_status_end(&r->music, r->music.owner);
+    music_saver_update(0);
+    r->music_snapshot = NULL;
+    pad_close(&r->pad);
+    r->pad.state = PAD_LOCAL;
+    if (r->mirror_failed && mirror_profile_fallback())
+        printf("[mirror-profile] HEVC playing error in Auto, using 1080p60 AVC until receiver restart\n");
+    r->mirror_failed = 0;
+    stop_hls(r);
     /* closeByAppId is on the private bus only: without root (webos_bus_helper)
      * the app's service gets "Unknown method", so the player is relaunched
      * with "close" and closes itself. */
+#ifdef RPIPLAY_SMP_LIVE
+    if (r->live) {
+        smp_live_close(r->live); /* EOF releases the native window. */
+        r->live = NULL;
+    } else
+#endif
     if (webos_bus_helper())
         luna_send("luna://com.webos.applicationManager/launch", "{\"id\":\"" APP_ID "\",\"params\":{\"close\":true}}");
     else
         luna_send("luna://com.webos.applicationManager/closeByAppId", "{\"id\":\"" APP_ID "\"}");
     r->app_launched = 0;
     r->tv_ready = 0;
-    r->bound_ms = 0;
+    r->ready = (mirror_ready_t){0};
     /* Wait for the old pipeline process to exit, releasing the port and the
      * TV's video decoder. A new pipeline started while the old one still
      * held the decoder stayed black. */
@@ -455,7 +717,7 @@ static int udp_port_scan(unsigned long stale, udp_socket_t *s) {
     int stale_bound = 0;
     memset(s, 0, sizeof(*s));
     FILE *f = fopen("/proc/net/udp", "r");
-    if (!f) return 0;
+    if (!f) return -1;
     fgets(line, sizeof(line), f);   /* header */
     while (fgets(line, sizeof(line), f)) {
         /* sl local:port rem:port st tx_queue:rx_queue tr:when retrnsmt uid timeout inode ref pointer drops */
@@ -486,29 +748,34 @@ static int udp_port_bound(void) {
     return udp_port_inode() != 0;
 }
 
+static void restart_tv_pipeline(video_renderer_webos_t *r);
+
 /* Call with the lock held. */
 static void check_ready(video_renderer_webos_t *r, long long now) {
     if (r->tv_ready) return;
     udp_socket_t s;
     int stale_bound = udp_port_scan(r->stale_inode, &s);
+    if (stale_bound < 0) {
+        /* An unreadable socket table cannot confirm the old one closed. */
+        r->ready.inode = 0;
+        return;
+    }
     if (r->stale_inode && !stale_bound) {
         printf("[webos-video] old pipeline's socket closed (%lld ms after launch)\n", now - r->launch_ms);
         fflush(stdout);
         r->stale_inode = 0;
     }
-    if (!r->bound_ms && s.inode) {
+    if (s.inode && s.inode != r->ready.inode) {
         printf("[webos-video] TV pipeline listening on %d (%lld ms after launch)\n",
                UDP_PORT, now - r->launch_ms);
         fflush(stdout);
-        r->bound_ms = now;
     }
-    /* Mid-stream there's a GOP to replay; at connection setup iOS waits */
-    long long settle = r->gop_count ? REPLAY_SETTLE_MS : TV_SETTLE_MS;
-    if (r->bound_ms && now - r->bound_ms >= settle) {
-        /* While both are bound the kernel may deliver to either, and a
-         * replay sent to the dying pipeline is lost */
-        if (stale_bound && now - r->bound_ms < settle + STALE_SOCKET_WAIT_MS)
-            return;
+    enum mirror_readiness action = mirror_check_socket(&r->ready, s.inode,
+        stale_bound, now, r->launch_ms, r->gop_count > 0);
+    if (action == MIRROR_RELAUNCH) {
+        printf("[webos-video] no new TV socket after %lld ms, retrying once\n", now - r->launch_ms);
+        restart_tv_pipeline(r);
+    } else if (action == MIRROR_READY) {
         printf("[webos-video] TV pipeline ready (%lld ms after launch)%s\n", now - r->launch_ms,
                stale_bound ? ", but the old pipeline's socket is still open" : "");
         fflush(stdout);
@@ -537,6 +804,20 @@ static void gop_clear(video_renderer_webos_t *r) {
         gst_buffer_unref(r->gop[i]);
     r->gop_count = 0;
     r->gop_bytes = 0;
+    r->gop_valid = 0;
+}
+
+/* The decoder retains its old geometry even after the replay cache fills.
+ * A format change always invalidates that decoder. Serialize quick rotations
+ * while the previous player is still releasing its UDP socket. */
+static void mirror_format_changed(video_renderer_webos_t *r) {
+    gop_clear(r);
+    r->gop_valid = 0;
+    if (!r->app_launched) return;
+    if (r->tv_ready)
+        restart_tv_pipeline(r);
+    else
+        r->restart_pending = 1;
 }
 
 /* Buffers are stamped with the pipeline running time when they arrive, not
@@ -565,27 +846,69 @@ static void dump_buffer(video_renderer_webos_t *r, GstBuffer *buffer) {
     }
 }
 
+static int hevc_key(const unsigned char *data, int len) {
+    for (int i=0; i+4<len; i++) {
+        if (data[i] || data[i+1] || data[i+2]!=1) continue;
+        unsigned nal=(data[i+3]>>1)&63;
+        if (nal>=16 && nal<=21) return 1;
+    }
+    return 0;
+}
+
+static int is_idr(unsigned char *data, int data_len);
+
 static void push(video_renderer_webos_t *r, GstBuffer *buffer) {
+    if (r->hevc || r->fast_ts) {
+        GstMapInfo map;
+        if (gst_buffer_map(buffer,&map,GST_MAP_READ)) {
+            int key=r->hevc ? hevc_key(map.data,map.size) : is_idr(map.data,map.size);
+            /* Keep VPS/SPS/PPS and the first slice in one PES, as in the
+             * verified HEVC transport. Never collapse a cached GOP to one PTS. */
+            uint64_t tick=GST_BUFFER_PTS_IS_VALID(buffer) ?
+                gst_util_uint64_scale(GST_BUFFER_PTS(buffer),90000,GST_SECOND) : r->transport.clock;
+            if (tick < r->transport.clock) tick=r->transport.clock;
+            GstMapInfo cfg;
+            if (key && r->sps_pps && gst_buffer_map(r->sps_pps,&cfg,GST_MAP_READ)) {
+                unsigned char *au=malloc(cfg.size+map.size);
+                if (au) {
+                    memcpy(au,cfg.data,cfg.size);
+                    memcpy(au+cfg.size,map.data,map.size);
+                    mts_write(&r->transport,0,au,cfg.size+map.size,tick,1);
+                    free(au);
+                }
+                gst_buffer_unmap(r->sps_pps,&cfg);
+            } else {
+                mts_write(&r->transport,0,map.data,map.size,tick,key);
+            }
+            gst_buffer_unmap(buffer,&map);
+            r->video_pushed++;
+        }
+        gst_buffer_unref(buffer);
+        return;
+    }
     dump_buffer(r, buffer);
-    stamp(r, buffer);
+    if (!r->timed_replay || !GST_BUFFER_PTS_IS_VALID(buffer) ||
+        GST_BUFFER_PTS(buffer) < r->last_video_pts)
+        stamp(r, buffer);
+    r->last_video_pts = GST_BUFFER_PTS(buffer);
     gst_app_src_push_buffer(GST_APP_SRC(r->appsrc), buffer);
     r->video_pushed++;
 }
 
 /* Call with the lock held. Shows whether data backs up on our side. */
-static void log_stats(video_renderer_webos_t *r, time_t now) {
-    if (now - r->last_stats < STATS_SECONDS) return;
+static void log_stats(video_renderer_webos_t *r, long long now) {
+    if (now - r->last_stats < STATS_SECONDS * 1000LL) return;
     guint64 vq = 0, aq = 0;
     g_object_get(r->appsrc, "current-level-bytes", &vq, NULL);
     if (r->audio_appsrc) g_object_get(r->audio_appsrc, "current-level-bytes", &aq, NULL);
     udp_socket_t s;
     udp_port_scan(r->stale_inode, &s);
-    printf("[webos-stats] %lds: video %u frames, queued %llu B | audio %u frames, queued %llu B"
+    printf("[webos-stats] %lds: video %u frames, queued %llu B | audio %u frames (%u dropped), queued %llu B"
            " | TV socket %u B, %u drops\n",
-           (long)(now - r->last_stats), r->video_pushed, (unsigned long long)vq,
-           r->audio_pushed, (unsigned long long)aq, s.rx_queue, s.drops);
+           (long)((now - r->last_stats) / 1000), r->video_pushed, (unsigned long long)vq,
+           r->audio_pushed, r->audio_dropped, (unsigned long long)aq, s.rx_queue, s.drops);
     fflush(stdout);
-    r->video_pushed = r->audio_pushed = 0;
+    r->video_pushed = r->audio_pushed = r->audio_dropped = 0;
     r->last_stats = now;
 }
 
@@ -596,6 +919,8 @@ static void log_stats(video_renderer_webos_t *r, time_t now) {
  * pipeline's first play.) The cache keeps its own buffers; pushes get
  * copies. Call with the lock held. */
 static void prime(video_renderer_webos_t *r) {
+    r->input_start=0;
+    r->input_count=0;
     r->tv_showing = 0;
     if (!r->gop_valid || r->gop_count == 0) {
         printf("[webos-video] no keyframe cached, waiting for the next one\n");
@@ -621,7 +946,22 @@ static void prime(video_renderer_webos_t *r) {
         r->dump = fopen(path, "wb");
         r->dump_frames_left = 1 + r->gop_count + 180;
     }
-    if (r->sps_pps) push(r, gst_buffer_copy(r->sps_pps));
+    /* Give the config the first frame's timestamp. Retrying an already
+     * submitted GOP must never move the running transport clock backwards. */
+    if (r->timed_replay && r->clock) {
+        GstClockTime first = GST_BUFFER_PTS(r->gop[0]);
+        GstClockTime last = GST_BUFFER_PTS(r->gop[r->gop_count-1]);
+        printf("[mirror-input] cached %d frames span=%llu ms previous=%llu first=%llu ms\n",
+               r->gop_count, (unsigned long long)((last-first)/GST_MSECOND),
+               (unsigned long long)(r->last_video_pts/GST_MSECOND),
+               (unsigned long long)(first/GST_MSECOND));
+    }
+    if (!r->hevc && !r->fast_ts && r->sps_pps) {
+        GstBuffer *config = gst_buffer_copy(r->sps_pps);
+        if (r->timed_replay)
+            GST_BUFFER_PTS(config) = GST_BUFFER_DTS(config) = GST_BUFFER_PTS(r->gop[0]);
+        push(r, config);
+    }
     for (int i = 0; i < r->gop_count; i++)
         push(r, gst_buffer_copy(r->gop[i]));
 }
@@ -666,13 +1006,53 @@ static unsigned bits_u(bits_t *b, int n) {
 
 static unsigned bits_ue(bits_t *b) {
     int zeros = 0;
-    while (bits_u(b, 1) == 0 && zeros < 32) zeros++;
+    while (zeros < 32 && bits_u(b, 1) == 0) zeros++;
+    if (zeros == 32) return 0;
     return ((1u << zeros) - 1) + bits_u(b, zeros);
 }
 
 static int bits_se(bits_t *b) {
     unsigned v = bits_ue(b);
     return (v & 1) ? (int)((v + 1) / 2) : -(int)(v / 2);
+}
+
+/* Read HEVC SPS dimensions including the conformance window. */
+static void hevc_dimensions(const unsigned char *data, int len, int *width, int *height) {
+    int i=0;
+    while (i+5<len && (data[i] || data[i+1] || data[i+2]!=1 || ((data[i+3]>>1)&63)!=33)) i++;
+    bits_t b={0};
+    for (i+=5;i<len && b.len<(int)sizeof(b.rbsp);i++) {
+        if (i>=2 && !data[i-2] && !data[i-1]) {
+            if (data[i]==1) break;
+            if (data[i]==3) continue;
+        }
+        b.rbsp[b.len++]=data[i];
+    }
+    bits_u(&b,4);
+    int layers=bits_u(&b,3);
+    b.pos+=1+96; /* nesting and general profile_tier_level */
+    unsigned flags=layers?bits_u(&b,16):0;
+    for (int j=0;j<layers;j++,flags<<=2) {
+        if (flags&0x8000) b.pos+=88;
+        if (flags&0x4000) b.pos+=8;
+    }
+    bits_ue(&b);
+    unsigned chroma=bits_ue(&b);
+    if (chroma==3) bits_u(&b,1);
+    unsigned w=bits_ue(&b);
+    unsigned h=bits_ue(&b);
+    if (bits_u(&b,1)) {
+        unsigned left=bits_ue(&b);
+        unsigned right=bits_ue(&b);
+        unsigned top=bits_ue(&b);
+        unsigned bottom=bits_ue(&b);
+        w-=(left+right)*((chroma==1 || chroma==2)?2:1);
+        h-=(top+bottom)*(chroma==1?2:1);
+    }
+    if (b.pos<=b.len*8 && w && h && w<=8192 && h<=8192) {
+        *width=w;
+        *height=h;
+    }
 }
 
 static int sps_size(const unsigned char *data, int data_len, int *width, int *height) {
@@ -687,6 +1067,7 @@ static int sps_size(const unsigned char *data, int data_len, int *width, int *he
     for (i += 4; i < data_len && b.len < (int)sizeof(b.rbsp); i++) {
         if (i + 2 < data_len && data[i] == 0 && data[i + 1] == 0 && data[i + 2] <= 1) break;
         if (i + 2 < data_len && data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 3) {
+            if (b.len+2 > (int)sizeof(b.rbsp)) return 0;
             b.rbsp[b.len++] = 0;
             b.rbsp[b.len++] = 0;
             i += 2;
@@ -778,14 +1159,55 @@ static void url_decode(char *s) {
     *out = 0;
 }
 
+static void send_all(int c, const char *p, int len) {
+    while (len > 0) {
+        ssize_t n = send(c, p, len, MSG_NOSIGNAL);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        p += n;
+        len -= n;
+    }
+}
+
 static void send_http(int c, const char *type, const char *body, int len) {
     char head[256];
     int n = snprintf(head, sizeof(head),
                      "HTTP/1.0 200 OK\r\nContent-Type: %s\r\nContent-Length: %d\r\n"
                      "Access-Control-Allow-Origin: *\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
                      type, len);
-    send(c, head, n, 0);
-    send(c, body, len, 0);
+    send_all(c, head, n);
+    send_all(c, body, len);
+}
+
+/* Never hold the player lock across a potentially slow JPEG transfer. */
+static void serve_photo(video_renderer_webos_t *r, int c, const char *path) {
+    struct sockaddr_in peer;
+    socklen_t size = sizeof(peer);
+    char token[33], body[32];
+    unsigned id = 0, current = 0, orientation = 1;
+    GstBuffer *image = NULL;
+    if (getpeername(c, (struct sockaddr *)&peer, &size) ||
+        peer.sin_addr.s_addr != htonl(INADDR_LOOPBACK) ||
+        sscanf(path, "photo/%32[0-9a-f]/%u", token, &id) != 2) return;
+    pthread_mutex_lock(&r->lock);
+    if (r->photo && !strcmp(token, r->token)) {
+        current = r->serial;
+        orientation = r->orientation;
+        if (id && id == current) image = gst_buffer_ref(r->photo);
+    }
+    pthread_mutex_unlock(&r->lock);
+    if (!id) {
+        send_http(c, "text/plain", body, snprintf(body, sizeof(body), "%u %u", current, orientation));
+    } else if (image) {
+        GstMapInfo map;
+        struct timeval timeout = {2,0};
+        setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+        if (gst_buffer_map(image, &map, GST_MAP_READ)) {
+            send_http(c, "image/jpeg", (const char *)map.data, map.size);
+            gst_buffer_unmap(image, &map);
+        }
+        gst_buffer_unref(image);
+    }
 }
 
 /* Debug: with RPIPLAY_LATENCY_TEST=<path of clock.html> the server also
@@ -807,7 +1229,9 @@ static void *app_event_thread(void *arg) {
         return NULL;
     }
     for (;;) {
-        int c = accept(srv, NULL, NULL);
+        struct sockaddr_in origin = {0};
+        socklen_t origin_size = sizeof(origin);
+        int c = accept(srv, (struct sockaddr *)&origin, &origin_size);
         if (c < 0) continue;
         char req[2048];
         int n = recv(c, req, sizeof(req) - 1, 0);
@@ -818,13 +1242,109 @@ static void *app_event_thread(void *arg) {
         req[n] = 0;
         /* "GET /<message>?<seq> HTTP/1.1" */
         char *msg = strchr(req, '/');
-        if (!msg || strncmp(req, "GET ", 4) != 0) {
+        if (!msg || (strncmp(req, "GET ", 4) && strncmp(req, "POST /music/", 12))) {
             close(c);
             continue;
         }
         msg++;
+        if (!strncmp(msg, "music/", 6)) {
+            char body[MUSIC_JSON_CAPACITY];
+            int local = origin.sin_addr.s_addr == htonl(INADDR_LOOPBACK);
+            pthread_mutex_lock(&r->lock);
+            webos_art_t art = {.requested=music_art_request(&r->music,local,req)};
+            enum music_key key = music_key_request(&r->music, local, req);
+            /* Detach waits for this snapshot. Never keep a borrowed owner
+             * across unlock, including while sending the HTTP response. */
+            if (local && r->music.owner && !strncmp(msg + 6, r->music.token, 32)) {
+                audio_metadata_t track = {0};
+                int32_t position_ms = -1;
+                int playing = r->music_snapshot(r->music.owner, &track, &position_ms, &art);
+                r->music.artwork_version = art.version;
+                r->music.estimated = art.estimated;
+                r->music.controls = music_remote_ready(art.remote);
+                music_status_update(&r->music, r->music.owner, &track, playing, position_ms);
+            }
+            int len = music_status_reply(&r->music, local, req, body);
+            if (len) music_saver_update(r->music.playing);
+            if (key != MUSIC_NONE) {
+                /* An estimate counts from where this stream began, not
+                 * from the start of the song: no use as a target. */
+                int queued = key == MUSIC_SKIP_FORWARD || key == MUSIC_SKIP_BACK ?
+                    music_remote_skip(art.remote, key, r->music.estimated ? -1 : r->music.position_ms,
+                                      r->music.track.fields & AUDIO_METADATA_DURATION ?
+                                          r->music.track.duration_ms : 0,
+                                      r->music.playing, (uint64_t)now_ms()) :
+                    music_remote_push(art.remote, key);
+                len = snprintf(body, sizeof(body), "{\"queued\":%s}", queued ? "true" : "false");
+            }
+            pthread_mutex_unlock(&r->lock);
+            if (art.copy) {
+                struct timeval timeout = {2,0};
+                setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+                send_http(c, art.mime, (const char *)art.copy, (int)art.size);
+                free(art.copy);
+            } else if (len) send_http(c, "application/json", body, len);
+            close(c);
+            continue;
+        }
+        if (!strncmp(msg, "photo/", 6)) {
+            serve_photo(r,c,msg);
+            close(c);
+            continue;
+        }
+        if (!strncmp(msg, "tracks/", 7)) {
+            video_tracks_t playing;
+            struct sockaddr_in peer;
+            socklen_t size = sizeof(peer);
+            if (!getpeername(c, (struct sockaddr *)&peer, &size) &&
+                peer.sin_addr.s_addr == htonl(INADDR_LOOPBACK) && strlen(msg) > 40 &&
+                video_tracks_read(msg + 40, &playing)) {
+                pthread_mutex_lock(&r->lock);
+                if (r->play_url_mode && !r->photo && r->token[0] && !strncmp(msg + 7, r->token, 32)) {
+                    r->playing_tracks = playing;
+                    printf("[webos-video] now playing audio \"%s\", subtitles \"%s\"\n",
+                           playing.audio, playing.subtitle[0] ? playing.subtitle : "off");
+                    fflush(stdout);
+                }
+                pthread_mutex_unlock(&r->lock);
+            }
+            static const char ok[] = "HTTP/1.0 204 No Content\r\nConnection: close\r\n\r\n";
+            send(c, ok, sizeof(ok) - 1, 0);
+            close(c);
+            continue;
+        }
+        if (!strncmp(msg, "sync/", 5)) {
+            char token[33], body[800] = "{}";
+            video_status_t v = {0};
+            unsigned applied = 0;
+            int fields = 0;
+            struct sockaddr_in peer;
+            socklen_t size = sizeof(peer);
+            if (!getpeername(c, (struct sockaddr *)&peer, &size) &&
+                peer.sin_addr.s_addr == htonl(INADDR_LOOPBACK) &&
+                (fields = sscanf(msg, "sync/%32[0-9a-f]?t=%lf&end=%lf&ready=%d&play=%d&duration=%lf&applied=%u",
+                       token, &v.position, &v.buffered, &v.ready, &v.playing, &v.duration, &applied)) >= 6 &&
+                isfinite(v.position) && isfinite(v.duration) && isfinite(v.buffered) &&
+                v.position >= 0 && v.duration >= 0 && v.buffered >= 0 &&
+                v.position < 1e10 && v.duration < 1e10 && v.buffered < 1e10) {
+                v.ended = strstr(msg, "&ended=1") != NULL;
+                pthread_mutex_lock(&r->lock);
+                if (r->play_url_mode && !r->photo && !strcmp(token, r->token)) {
+                    if (fields == 7 && applied == r->serial) r->seek_until = 0;
+                    r->status = v;
+                    r->last_update = now_ms();
+                    snprintf(body, sizeof(body), "{\"rate\":%d,\"serial\":%u,\"seek\":%.3f,\"choice\":%u%s%s}",
+                             r->rate, r->serial, r->seek, r->tracks_serial,
+                             r->tracks[0] ? ",\"tracks\":" : "", r->tracks);
+                }
+                pthread_mutex_unlock(&r->lock);
+            }
+            send_http(c, "application/json", body, strlen(body));
+            close(c);
+            continue;
+        }
         msg[strcspn(msg, "? \r\n")] = 0;
-        if (latency_test && !strcmp(msg, "time")) {
+        if (!strcmp(msg, "time") && (latency_test || mirror_test_profile())) {
             char body[32];
             send_http(c, "text/plain", body, snprintf(body, sizeof(body), "%lld", now_ms()));
             close(c);
@@ -847,6 +1367,11 @@ static void *app_event_thread(void *arg) {
         long long now = now_ms(), since = now - r->launch_ms, after_prime = -1;
         unsigned long stale = r->stale_inode;
         unsigned primed_drops = r->primed_drops;
+        if (origin.sin_addr.s_addr == htonl(INADDR_LOOPBACK) &&
+            r->app_launched && r->tv_ready && r->primed_ms && r->hevc &&
+            !r->mirror_probe_active && !r->play_url_mode && !r->photo &&
+            mirror_playback_error(msg))
+            r->mirror_failed = 1;
         if (strstr(msg, "playbackNotificationInfo") && strstr(msg, "\"playing\"")) {
             if (r->primed_ms && !r->tv_showing) after_prime = now - r->primed_ms;
             r->tv_showing = 1;
@@ -880,10 +1405,10 @@ video_renderer_t *video_renderer_gstreamer_init(logger_t *logger, video_renderer
         sigaction(SIGABRT, &sa, NULL);
         sigaction(SIGTRAP, &sa, NULL);  /* G_DEBUG=fatal-criticals */
     }
-    signal(SIGTERM, term_handler);
-    signal(SIGINT, term_handler);
+    /* The main loop handles SIGTERM/SIGINT and retires Bonjour records. */
     signal(SIGPIPE, SIG_IGN);
     signal(SIGUSR1, usr1_handler);
+    signal(SIGUSR2, usr2_handler);
 
     gst_init(NULL, NULL);
 
@@ -894,6 +1419,9 @@ video_renderer_t *video_renderer_gstreamer_init(logger_t *logger, video_renderer
 
     /* Debug: RPIPLAY_NO_AUDIO leaves audio out of the stream and the player,
      * to measure what the TV's A/V sync costs in latency */
+    const char *fast_ts = getenv("RPIPLAY_FAST_TS");
+    renderer->fast_ts = video_fast_ts(fast_ts);
+    printf("[webos-video] mirroring transport: %s\n", renderer->fast_ts ? "receiver" : "mpegtsmux");
     int no_audio = getenv("RPIPLAY_NO_AUDIO") != NULL;
     char launch[768];
     snprintf(launch, sizeof(launch),
@@ -933,6 +1461,20 @@ video_renderer_t *video_renderer_gstreamer_init(logger_t *logger, video_renderer
             NULL);
         g_object_set(renderer->audio_appsrc, "caps", caps, NULL);
         gst_caps_unref(caps);
+        /* webOS 2.2 has current-level-bytes but lacks the newer queue
+         * properties. Probe once, never on the per-packet audio path. */
+        GObjectClass *klass = G_OBJECT_GET_CLASS(renderer->audio_appsrc);
+        renderer->audio_level_buffers =
+            g_object_class_find_property(klass, "current-level-buffers") != NULL;
+        if (g_object_class_find_property(klass, "max-buffers") &&
+            g_object_class_find_property(klass, "leaky-type")) {
+            g_object_set(renderer->audio_appsrc,
+                         "max-buffers", (guint64)12,
+                         "leaky-type", GST_APP_LEAKY_TYPE_DOWNSTREAM, NULL);
+        }
+        g_object_set(renderer->audio_appsrc, "block", FALSE, NULL);
+        printf("[webos-video] AAC queue measured in %s\n",
+               renderer->audio_level_buffers ? "buffers" : "bytes");
     }
 
     renderer->udp_fd = socket(AF_INET, SOCK_DGRAM, 0);
@@ -956,6 +1498,223 @@ video_renderer_t *video_renderer_gstreamer_init(logger_t *logger, video_renderer
     return &renderer->base;
 }
 
+static int same_owner(const video_owner_t *a, const video_owner_t *b) {
+    return a->queue == b->queue && a->length == b->length &&
+           !memcmp(a->peer, b->peer, a->length) && !strcmp(a->session, b->session);
+}
+
+static void clear_photos(video_renderer_webos_t *r) {
+    if (r->photo) gst_buffer_unref(r->photo);
+    r->photo = NULL;
+    for (int i = 0; i < PHOTO_SLOTS; i++) {
+        if (r->photos[i].bytes) gst_buffer_unref(r->photos[i].bytes);
+        r->photos[i].bytes = NULL;
+    }
+    r->photo_next = 0;
+}
+
+static int random_token(unsigned char random[16]) {
+    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    ssize_t n = read(fd, random, 16);
+    close(fd);
+    return n == 16;
+}
+
+int webos_music_attach(video_renderer_t *renderer, void *owner, webos_music_snapshot_t snapshot) {
+    unsigned char random[16];
+    if (!renderer || renderer->funcs != &video_renderer_webos_funcs ||
+        !owner || !snapshot || !random_token(random)) return 0;
+    video_renderer_webos_t *r = (video_renderer_webos_t *)renderer;
+    pthread_mutex_lock(&r->lock);
+    int allowed = !r->app_launched || r->music.owner != NULL;
+    if (allowed) {
+        r->music_snapshot = snapshot;
+        if (owner != r->music.owner) {
+            music_saver_update(0);
+            music_status_begin(&r->music, owner, random);
+            launch_app(r);
+        }
+    }
+    pthread_mutex_unlock(&r->lock);
+    return allowed;
+}
+
+void webos_music_detach(video_renderer_t *renderer, void *owner) {
+    if (!renderer || renderer->funcs != &video_renderer_webos_funcs || !owner) return;
+    video_renderer_webos_t *r = (video_renderer_webos_t *)renderer;
+    pthread_mutex_lock(&r->lock);
+    if (music_status_end(&r->music, owner)) {
+        music_saver_update(0);
+        r->music_snapshot = NULL;
+        if (r->app_launched) close_app(r);
+    }
+    pthread_mutex_unlock(&r->lock);
+}
+
+static int buffered_snapshot(void *owner, audio_metadata_t *track, int32_t *position_ms, webos_art_t *art) {
+    int playing = buffered_session_view(owner,track,position_ms,art);
+    if (art->copy) fprintf(stderr, "[buffered] serving artwork revision %u\n", art->version);
+    return playing;
+}
+
+int webos_music_start(video_renderer_t *renderer, buffered_session_t *owner) {
+    return webos_music_attach(renderer, owner, buffered_snapshot);
+}
+
+void webos_music_stop(video_renderer_t *renderer, buffered_session_t *owner) {
+    webos_music_detach(renderer, owner);
+}
+
+static void set_token(video_renderer_webos_t *r, const unsigned char *random) {
+    for (int i = 0; i < 16; i++)
+        snprintf(r->token + i*2, 3, "%02x", random[i]);
+}
+
+static int photo_command(video_renderer_webos_t *r, video_control_t *cmd,
+                         const unsigned char *random) {
+    int slot = -1;
+    if (cmd->command == PHOTO_NEXT && !(r->photo && same_owner(&r->owner, &cmd->owner))) return 0;
+    if (cmd->command != PHOTO_SHOW && cmd->command != PHOTO_NEXT) {
+        for (int i = 0; i < PHOTO_SLOTS; i++)
+            if (r->photos[i].bytes && same_owner(&r->photos[i].owner, &cmd->owner) &&
+                !strcmp(r->photos[i].key, cmd->asset)) slot = i;
+    }
+    GstBuffer *image;
+    unsigned orientation;
+    if (cmd->command == PHOTO_CACHED) {
+        if (slot < 0) return 0;
+        image = gst_buffer_ref(r->photos[slot].bytes);
+        orientation = r->photos[slot].orientation;
+    } else {
+        image = gst_buffer_new_and_alloc(cmd->jpeg_size);
+        if (!image) return 0;
+        GstMapInfo map;
+        if (!gst_buffer_map(image, &map, GST_MAP_WRITE)) {
+            gst_buffer_unref(image);
+            return 0;
+        }
+        memcpy(map.data, cmd->jpeg, cmd->jpeg_size);
+        orientation = photo_orientation(map.data, map.size);
+        gst_buffer_unmap(image, &map);
+        if (cmd->command == PHOTO_CACHE) {
+            if (slot < 0) slot = r->photo_next++ % PHOTO_SLOTS;
+            if (r->photos[slot].bytes) gst_buffer_unref(r->photos[slot].bytes);
+            r->photos[slot].bytes = image;
+            r->photos[slot].orientation = orientation;
+            r->photos[slot].owner = cmd->owner;
+            strcpy(r->photos[slot].key, cmd->asset);
+            return 1;
+        }
+    }
+    int replace = r->photo && same_owner(&r->owner, &cmd->owner);
+    if (r->photo) gst_buffer_unref(r->photo);
+    r->photo = image;
+    r->orientation = orientation;
+    if (replace) {
+        r->serial++;
+    } else {
+        if (r->app_launched) close_app(r);
+        r->owner = cmd->owner;
+        r->play_url_mode = 1;
+        r->play_url[0] = 0;
+        r->serial = 1;
+        set_token(r, random);
+        launch_app(r);
+    }
+    return 1;
+}
+
+/* Caller holds the renderer lock. A fresh token isolates delayed polls from
+ * the old app instance. Perch has a separate state endpoint. */
+static void open_url(video_renderer_webos_t *r, const char *url, double start) {
+    clear_photos(r);
+    snprintf(r->play_url, sizeof(r->play_url), "%s", url);
+    r->play_start = start;
+    r->play_url_mode = 1;
+    r->stream_width = r->stream_height = 0;
+    if (r->app_launched) close_app(r);
+    launch_app(r);
+}
+
+static void stop_url(video_renderer_webos_t *r) {
+    if (r->play_url_mode && r->app_launched) close_app(r);
+    clear_photos(r);
+    r->play_url_mode = 0;
+    r->token[0] = 0;
+}
+
+static void video_renderer_webos_play_url(video_renderer_t *renderer, const char *url,
+                                          double start_position) {
+    video_renderer_webos_t *r = (video_renderer_webos_t *)renderer;
+    pthread_mutex_lock(&r->lock);
+    r->token[0] = r->fractional = 0;
+    if (url && *url) open_url(r, url, start_position);
+    else stop_url(r);
+    pthread_mutex_unlock(&r->lock);
+}
+
+static int webos_control(video_renderer_t *renderer, video_control_t *cmd) {
+    video_renderer_webos_t *r = (video_renderer_webos_t *)renderer;
+    unsigned char random[16];
+    if (cmd->command == VIDEO_OPEN || cmd->command == PHOTO_SHOW || cmd->command == PHOTO_CACHED) {
+        if (cmd->command == VIDEO_OPEN && strlen(cmd->url) >= sizeof(r->play_url)) return 0;
+        if (!random_token(random)) return 0;
+    }
+    pthread_mutex_lock(&r->lock);
+    if (cmd->command == PHOTO_SHOW || cmd->command == PHOTO_CACHE ||
+        cmd->command == PHOTO_CACHED || cmd->command == PHOTO_NEXT) {
+        int ok = photo_command(r, cmd, random);
+        pthread_mutex_unlock(&r->lock);
+        return ok;
+    }
+    if (cmd->command == VIDEO_OPEN) {
+        set_token(r, random);
+        r->owner = cmd->owner;
+        r->status = (video_status_t){0};
+        r->seek_until = 0;
+        r->last_update = r->serial = r->seek = 0;
+        r->tracks[0] = 0;
+        r->tracks_serial = 0;
+        memset(&r->playing_tracks, 0, sizeof(r->playing_tracks));
+        r->rate = 1;
+        r->fractional = cmd->fractional;
+        open_url(r, cmd->url, cmd->value);
+    } else if (!r->play_url_mode || !r->token[0] ||
+               !same_owner(&r->owner, &cmd->owner) ||
+               (r->photo && cmd->command != VIDEO_STOP)) {
+        pthread_mutex_unlock(&r->lock);
+        return 0;
+    } else if (cmd->command == VIDEO_STOP) {
+        stop_url(r);
+    } else if (cmd->command == VIDEO_TRACKS) {
+        snprintf(r->tracks, sizeof(r->tracks), "%s", cmd->asset);
+        r->tracks_serial++;
+    } else if (cmd->command == VIDEO_RATE) {
+        r->rate = cmd->value;
+    } else if (cmd->command == VIDEO_SEEK) {
+        r->seek = cmd->value;
+        // QuickTime may read playbackInfo only once after a paused seek.
+        // Bridge the gap until the page acknowledges this seek number.
+        r->seek_until = now_ms() + 2000;
+        r->serial++;
+    } else {
+        cmd->status = r->status;
+        cmd->status.tracks = r->playing_tracks;
+        long long now = now_ms();
+        if (!r->rate && r->seek_until > now && cmd->status.ready && cmd->status.duration > 0) {
+            cmd->status.position = fmin(r->seek, cmd->status.duration);
+            cmd->status.playing = 0;
+        }
+        if (now - r->last_update > 3000)
+            cmd->status.ready = cmd->status.playing = 0;
+    }
+    pthread_mutex_unlock(&r->lock);
+    return 1;
+}
+
+static void close_leftover(void);
+
 static void video_renderer_webos_start(video_renderer_t *renderer) {
     video_renderer_webos_t *r = (video_renderer_webos_t *)renderer;
     GstStateChangeReturn ret = gst_element_set_state(r->pipeline, GST_STATE_PLAYING);
@@ -963,7 +1722,41 @@ static void video_renderer_webos_start(video_renderer_t *renderer) {
     r->clock = gst_element_get_clock(r->pipeline);
     printf("[webos-video] PLAYING returned %d, clock %p\n", ret, (void*)r->clock);
     fflush(stdout);
+    close_leftover();
 }
+
+#ifdef RPIPLAY_SMP_LIVE
+/* Called under the same lock as push_audio. Only the lab build contains this
+ * path. Never forward photos, URL playback or music to the mirror app. */
+static int native_mirror(video_renderer_webos_t *r, unsigned char *data, int len,
+                         uint64_t pts, int type, int fps) {
+    int hevc = type >= 2;
+    if (type < 0 || type > 3 || len <= 0) return 0;
+    if (type & 1) {
+        int key = hevc ? hevc_key(data, len) : is_idr(data, len);
+        return !r->live || smp_live_video(r->live, hevc, key, pts, data, len);
+    }
+    int w = 0, h = 0;
+    if (hevc) hevc_dimensions(data, len, &w, &h);
+    else if (!sps_size(data, len, &w, &h)) return 0;
+    smp_format format = {SMP_LINK_VERSION, hevc, w, h, fps, WEBOS_AUDIO_RATE};
+    if (!r->live) {
+        const char *app = getenv("RPIPLAY_SMP_APP");
+        if (!smp_valid_format(&format) || getenv("RPIPLAY_NO_AUDIO") ||
+            !(r->live = smp_live_open(app, getenv("RPIPLAY_SMP_SHA256")))) {
+            fprintf(stderr, "[smp-live] cannot start native mirror\n");
+            return 0;
+        }
+        r->app_launched = 1;
+        if (!smp_live_config(r->live, format, data, len)) return 0;
+        char payload[96];
+        snprintf(payload, sizeof(payload), "{\"id\":\"%s\",\"params\":{}}", app);
+        luna_send("luna://com.webos.applicationManager/launch", payload);
+        return 1;
+    }
+    return smp_live_config(r->live, format, data, len);
+}
+#endif
 
 static void video_renderer_webos_render_buffer(video_renderer_t *renderer, raop_ntp_t *ntp, unsigned char *data, int data_len, uint64_t pts, int type) {
     video_renderer_webos_t *r = (video_renderer_webos_t *)renderer;
@@ -971,6 +1764,98 @@ static void video_renderer_webos_render_buffer(video_renderer_t *renderer, raop_
     if (data_len == 0) return;
 
     pthread_mutex_lock(&r->lock);
+    r->mirror_over = 0;
+
+    /* A mirroring stream replaces the music screen or a /play URL session. */
+    if (r->music.owner) close_app(r);
+    if (r->play_url_mode) {
+        clear_photos(r);
+        r->play_url_mode = 0;
+        r->play_url[0] = 0;
+        r->play_start = 0;
+        if (r->app_launched)
+            close_app(r);
+    }
+
+#ifdef RPIPLAY_SMP_LIVE
+    if (getenv("RPIPLAY_SMP_APP")) {
+        enum mirror_probe profile = mirror_profile();
+        int fps = type >= 2 || profile == MIRROR_HD60 || profile == MIRROR_QHD60 ||
+                  profile == MIRROR_UHD60 || profile == MIRROR_HEVC60 ? 60 : 30;
+        native_mirror(r, data, data_len, pts, type, fps);
+        pthread_mutex_unlock(&r->lock);
+        return;
+    }
+#endif
+
+    /* Alter only the selected HEVC config before comparing/caching it.
+     * Never rewrite picture data, the clock or the launch frame rate. */
+    unsigned char retimed[8192];
+    int timing_rate = type == 2 ? mirror_profile_timing() : 0;
+    if (timing_rate && mirror_profile() == MIRROR_HEVC60) {
+        int adaptive = timing_rate == MIRROR_TIMING_ADAPTIVE;
+        int size = adaptive
+            ? ht_adaptive_config(data, data_len, retimed, sizeof retimed, &timing_rate)
+            : ht_config(data, data_len, retimed, sizeof retimed, timing_rate);
+        if (size) {
+            data = retimed;
+            data_len = size;
+        }
+        const char *probe = adaptive ? "adaptive" : timing_rate == 42 ? "full42" : timing_rate == 51 ? "hevc51" : "wide59";
+        if (size) printf("[mirror-timing] %s HEVC timing set to %d\n", probe, timing_rate);
+        else printf("[mirror-timing] %s original headers kept\n", probe);
+    }
+    int hevc = type >= 2;
+    type &= 1;
+    if (type == 0) {
+        int changed = hevc != r->hevc;
+        if (changed) {
+            r->hevc = hevc;
+            r->stream_width = r->stream_height = 0;
+        }
+        if (hevc) {
+            int w = r->stream_width, h = r->stream_height;
+            hevc_dimensions(data, data_len, &w, &h);
+            if (w != r->stream_width || h != r->stream_height) {
+                printf("[webos-video] HEVC stream size %dx%d -> %dx%d\n",
+                       r->stream_width, r->stream_height, w, h);
+                if (r->stream_width) changed = 1;
+                r->stream_width = w;
+                r->stream_height = h;
+            }
+            GstMapInfo old;
+            if (!changed && r->sps_pps && gst_buffer_map(r->sps_pps, &old, GST_MAP_READ)) {
+                changed = old.size != (unsigned)data_len || memcmp(old.data, data, data_len);
+                gst_buffer_unmap(r->sps_pps, &old);
+            }
+        }
+        if (changed) mirror_format_changed(r);
+    }
+    /* Read the first SPS before launching a diagnostic UHD player. */
+    if (!hevc && !r->app_launched && type==0) {
+        int w,h;
+        if (sps_size(data,data_len,&w,&h) && (long long)w*h>1920*1080) {
+            r->stream_width=w;
+            r->stream_height=h;
+            printf("[webos-video] stream size 0x0 -> %dx%d\n",w,h);
+        }
+    }
+    if (!r->last_stats) r->last_stats=now_ms();
+    /* Count compressed input frames once, excluding SPS and GOP replays. */
+    if (type!=0 && r->tv_showing && r->tv_ready) {
+        long long now=now_us();
+        if (!r->input_start) r->input_start=now;
+        else r->input_count++;
+        long long elapsed=now-r->input_start;
+        if (elapsed>=5000000) {
+            printf("[mirror-input] %dx%d frames=%u us=%lld fps=%.2f\n",
+                   r->stream_width,r->stream_height,r->input_count,elapsed,
+                   r->input_count*1000000.0/elapsed);
+            fflush(stdout);
+            r->input_start=now;
+            r->input_count=0;
+        }
+    }
 
     /* Covers a stream that starts without a conn_init (or after the app was closed) */
     if (!r->app_launched)
@@ -980,13 +1865,19 @@ static void video_renderer_webos_render_buffer(video_renderer_t *renderer, raop_
     GstBuffer *cached = gst_buffer_new_and_alloc(data_len);
     assert(cached != NULL);
     gst_buffer_fill(cached, 0, data, data_len);
+    /* HEVC can arrive while the previous player is still closing.
+     * Stamp the first keyframe even before launch_app selects timed replay. */
+    if (type != 0 && (hevc || r->fast_ts || r->timed_replay)) stamp(r, cached);
     if (type == 0) {
         if (r->sps_pps) gst_buffer_unref(r->sps_pps);
         r->sps_pps = cached;
+        if (!hevc && r->timed_replay && data_len >= 8 && (data[4] & 31) == 7)
+            printf("[mirror-input] AVC profile=%u constraints=%02x level=%u\n",
+                   data[5], data[6], data[7]);
         /* The TV player can't follow a picture size change (rotation), so
-         * give it a fresh pipeline. It is always launched as 1920x1080. */
+         * give it a fresh pipeline with a new decoder. */
         int w, h;
-        if (sps_size(data, data_len, &w, &h)) {
+        if (!hevc && sps_size(data, data_len, &w, &h)) {
             if (w != r->stream_width || h != r->stream_height) {
                 printf("[webos-video] stream size %dx%d -> %dx%d\n",
                        r->stream_width, r->stream_height, w, h);
@@ -994,20 +1885,18 @@ static void video_renderer_webos_render_buffer(video_renderer_t *renderer, raop_
                 int was_streaming = r->stream_width != 0;
                 r->stream_width = w;
                 r->stream_height = h;
-                /* One restart at a time: overlapping ones left the TV's
-                 * decoder stuck on black */
-                if (was_streaming && r->app_launched) {
-                    if (r->tv_ready)
-                        restart_tv_pipeline(r);
-                    else
-                        r->restart_pending = 1;
-                }
+                if (was_streaming) mirror_format_changed(r);
             }
         }
     } else {
-        if (is_idr(data, data_len)) {
+        if (hevc ? hevc_key(data, data_len) : is_idr(data, data_len)) {
             gop_clear(r);
             r->gop_valid = 1;
+            if (r->key_wait_ms) {
+                printf("[webos-video] full picture arrived after %lld ms\n", now_ms() - r->key_wait_ms);
+                fflush(stdout);
+                r->key_wait_ms = 0;
+            }
         } else if (r->gop_count == GOP_MAX_BUFFERS || r->gop_bytes + data_len > GOP_MAX_BYTES) {
             /* Frames after this are useless without the IDR being dropped,
              * so cache nothing until the next one */
@@ -1034,6 +1923,13 @@ static void video_renderer_webos_render_buffer(video_renderer_t *renderer, raop_
             restart_tv_pipeline(r);
         else if (r->tv_ready)
             prime(r);
+    } else if (r->pad.state == PAD_RESTART) {
+        r->pad.state = PAD_BYPASS; /* stay local until this session ends */
+        restart_tv_pipeline(r);
+    } else if (prime_requested == 2) {
+        prime_requested = 0;
+        gop_clear(r);
+        restart_tv_pipeline(r);
     } else if (prime_requested) {
         prime_requested = 0;
         prime(r);
@@ -1058,14 +1954,28 @@ static void video_renderer_webos_render_buffer(video_renderer_t *renderer, raop_
             r->need_idr = 0;
             prime(r);
         }
-    } else {
+    } else if ((!hevc && !r->fast_ts) || type != 0) {
         push(r, gst_buffer_copy(cached));
     }
     if (r->tv_ready)
-        log_stats(r, time(NULL));
+        log_stats(r, now_ms());
     if (type != 0)
         gst_buffer_unref(cached);   /* the GOP holds its own reference */
     pthread_mutex_unlock(&r->lock);
+}
+
+/* Restarting or replaying with no cached keyframe leaves the TV without a
+ * picture, and iOS may not send another for a long time. */
+static int video_renderer_webos_wants_key(video_renderer_t *renderer) {
+    video_renderer_webos_t *r = (video_renderer_webos_t *)renderer;
+    pthread_mutex_lock(&r->lock);
+    int want = r->app_launched && !r->gop_valid && (!r->tv_ready || r->need_idr);
+#ifdef RPIPLAY_SMP_LIVE
+    if (r->live) want = 0;
+#endif
+    if (want && !r->key_wait_ms) r->key_wait_ms = now_ms();
+    pthread_mutex_unlock(&r->lock);
+    return want;
 }
 
 /* Audio only flows while video is being sent: mpegtsmux waits for both
@@ -1073,10 +1983,49 @@ static void video_renderer_webos_render_buffer(video_renderer_t *renderer, raop_
 void video_renderer_webos_push_audio(video_renderer_t *renderer, const unsigned char *adts, int len) {
     video_renderer_webos_t *r = (video_renderer_webos_t *)renderer;
     pthread_mutex_lock(&r->lock);
+#ifdef RPIPLAY_SMP_LIVE
+    if (r->live) {
+        if (len > 0) smp_live_audio(r->live, adts, len);
+        pthread_mutex_unlock(&r->lock);
+        return;
+    }
+#endif
     int streaming = r->tv_ready && r->audio_appsrc;
-    if (streaming) r->audio_pushed++;
+    if (r->hevc || r->fast_ts) {
+        if (streaming && r->transport.started && len>0) {
+            uint64_t tick=r->transport.clock;
+            if (r->clock) {
+                GstClockTime now=gst_clock_get_time(r->clock)-gst_element_get_base_time(r->pipeline);
+                tick=gst_util_uint64_scale(now,90000,GST_SECOND);
+            }
+            mts_write(&r->transport,1,adts,len,tick,0);
+            r->audio_pushed++;
+        }
+        pthread_mutex_unlock(&r->lock);
+        return;
+    }
     pthread_mutex_unlock(&r->lock);
     if (!streaming) return;
+
+    /* If the TV's audio pipeline is behind, drop this frame rather than pushing
+     * it. mpegtsmux needs both pads advancing; a backed-up audio pad blocks the
+     * mux and stalls video too. Dropping keeps video smooth and audio just skips. */
+    guint64 level = 0;
+    /* Approximate 16 AAC-LC frames of 1024 samples at the configured
+     * bitrate when the runtime can only report bytes. */
+    guint64 limit = r->audio_level_buffers ? 16 :
+        (16ULL * 1024 * WEBOS_AAC_BITRATE) / (8 * WEBOS_AUDIO_RATE);
+    g_object_get(r->audio_appsrc, r->audio_level_buffers ?
+                 "current-level-buffers" : "current-level-bytes", &level, NULL);
+    if (level > limit) {
+        pthread_mutex_lock(&r->lock);
+        r->audio_dropped++;
+        pthread_mutex_unlock(&r->lock);
+        return;
+    }
+    pthread_mutex_lock(&r->lock);
+    r->audio_pushed++;
+    pthread_mutex_unlock(&r->lock);
 
     GstBuffer *buffer = gst_buffer_new_and_alloc(len);
     gst_buffer_fill(buffer, 0, adts, len);
@@ -1094,58 +2043,104 @@ void video_renderer_webos_destroy(video_renderer_t *renderer) {
     gst_object_unref(r->rtp_sink);
     gst_object_unref(r->pipeline);
     if (r->udp_fd >= 0) close(r->udp_fd);
+    pthread_mutex_lock(&r->lock);
     if (r->app_launched) close_app(r);
+    pthread_mutex_unlock(&r->lock);
     gop_clear(r);
     if (r->sps_pps) gst_buffer_unref(r->sps_pps);
+    clear_photos(r);
     pthread_mutex_destroy(&r->lock);
     free(renderer);
 }
 
-/* Called with +1 on connection init and -1 on connection teardown.
- * The app is shown while at least one client connection is open. */
+/* Caller holds the lock. Forget what the last sender played. Pictures sent
+ * ahead stay: each belongs to its owner, who may be the one taking over. */
+static void end_session(video_renderer_webos_t *r) {
+    if (r->app_launched) close_app(r);
+    if (r->photo) gst_buffer_unref(r->photo);
+    r->photo = NULL;
+    r->play_url_mode = 0;
+    r->play_url[0] = 0;
+    r->play_start = 0;
+    gop_clear(r);
+    r->hevc = r->timed_replay = 0;
+    r->last_stats=r->input_start=0;
+    r->key_wait_ms = 0;
+    r->video_pushed=r->audio_pushed=r->audio_dropped=r->input_count=0;
+    audio_renderer_webos_session_end();
+    r->stream_width = r->stream_height = 0;
+    if (r->sps_pps) {
+        gst_buffer_unref(r->sps_pps);
+        r->sps_pps = NULL;
+    }
+}
+
+/* The player would hold the last picture for as long as the sender stays.
+ * A rotation or quality change also stops the picture, so allow it time. */
+#define MIRROR_GAP_US 2000000
+static void *mirror_end_thread(void *arg) {
+    video_renderer_webos_t *r = arg;
+    usleep(MIRROR_GAP_US);
+    pthread_mutex_lock(&r->lock);
+    if (r->mirror_over && now_us() - r->mirror_over >= MIRROR_GAP_US - 100000 &&
+        r->sps_pps && !r->play_url_mode && !r->photo && !r->music.owner) {
+        if (r->app_launched) close_app(r);
+        gop_clear(r);
+        gst_buffer_unref(r->sps_pps);
+        r->sps_pps = NULL;
+        r->hevc = r->timed_replay = 0;
+        r->key_wait_ms = r->input_start = 0;
+        r->stream_width = r->stream_height = 0;
+        r->mirror_over = 0;
+        printf("[webos-video] mirroring is over, screen closed\n");
+        fflush(stdout);
+    }
+    pthread_mutex_unlock(&r->lock);
+    return NULL;
+}
+
+static void video_renderer_webos_mirror_end(video_renderer_t *renderer) {
+    video_renderer_webos_t *r = (video_renderer_webos_t *)renderer;
+    pthread_t thread;
+    pthread_mutex_lock(&r->lock);
+    r->mirror_over = now_us();
+    pthread_mutex_unlock(&r->lock);
+    if (!pthread_create(&thread, NULL, mirror_end_thread, r)) pthread_detach(thread);
+}
+
+/* A receiver that crashed or was killed leaves its player on the screen. The
+ * page closes itself unless it is showing the settings. */
+static void close_leftover(void) {
+    char reply[512] = {0};
+    if (webos_bus_call("luna://com.webos.applicationManager/getForegroundAppInfo", "{}", reply, sizeof(reply), 2500) &&
+        strstr(reply, "\"" APP_ID "\"")) {
+        printf("[webos-video] closing what the last receiver was showing\n");
+        fflush(stdout);
+        luna_send("luna://com.webos.applicationManager/launch",
+                  "{\"id\":\"" APP_ID "\",\"params\":{\"close\":true,\"stale\":true}}");
+    }
+}
+
+/* Called with +1 on connection init, -1 on connection teardown and 0 when
+ * another sender takes over while the last one is still connected.
+ * Keeps the connection count for screen/idle handling; the player itself is
+ * launched on the first mirrored frame, or to show a code. */
 void video_renderer_webos_update_background(video_renderer_t *renderer, int type) {
     video_renderer_webos_t *r = (video_renderer_webos_t *)renderer;
     pthread_mutex_lock(&r->lock);
     if (type > 0) {
+        /* Count the connection and wake the screen. Do not launch the player
+         * here: AirPlay video/remote-control sessions also open connections,
+         * and launching the mirror player for them shows a dead Miracast
+         * screen ("Media Not Found"). The player is launched on the first
+         * mirrored frame (render_buffer) or when a code has to be shown. */
         r->connections++;
-        if (!r->app_launched) {
-            wake_screen();
-            launch_app(r);
-            pthread_mutex_unlock(&r->lock);
-
-            /* Hold this connection until the TV can decode the first IDR */
-            int ready = 0;
-            for (int i = 0; i < TV_READY_TIMEOUT_SECONDS * 10 && !ready; i++) {
-                usleep(100000);
-                pthread_mutex_lock(&r->lock);
-                check_ready(r, now_ms());
-                ready = r->tv_ready;
-                pthread_mutex_unlock(&r->lock);
-            }
-            if (!ready) {
-                printf("[webos-video] TV pipeline not ready after %ds, continuing\n",
-                       TV_READY_TIMEOUT_SECONDS);
-                pthread_mutex_lock(&r->lock);
-                int never_bound = !r->bound_ms;
-                pthread_mutex_unlock(&r->lock);
-                if (never_bound) {
-                    /* LG's pipeline is stuck (webOS 2: after a bus permission
-                     * reload), so say so instead of a black screen */
-                    char payload[160];
-                    snprintf(payload, sizeof(payload),
-                             "{\"id\":\"" APP_ID "\",\"params\":{\"notice\":\"restart\",\"rooted\":%s}}",
-                             getuid() == 0 ? "true" : "false");
-                    notice_ms = now_ms();
-                    luna_send("luna://com.webos.applicationManager/launch", payload);
-                }
-                fflush(stdout);
-            }
-            return;
-        }
+        wake_screen();
     } else if (type < 0 && r->connections > 0) {
         r->connections--;
         if (r->connections == 0) {
-            if (r->app_launched) close_app(r);
+            end_session(r);
+            clear_photos(r);
             /* iOS may drop the connection while the user types the code:
              * keep the code on screen for its reconnect */
             if (pending_pin[0] && now_ms() - pending_pin_ms < PIN_SHOWN_MS) {
@@ -1158,14 +2153,9 @@ void video_renderer_webos_update_background(video_renderer_t *renderer, int type
                 pending_pin[0] = 0;
                 restore_screen();
             }
-            gop_clear(r);
-            audio_renderer_webos_session_end();
-            r->stream_width = r->stream_height = 0;
-            if (r->sps_pps) {
-                gst_buffer_unref(r->sps_pps);
-                r->sps_pps = NULL;
-            }
         }
+    } else if (!type) {
+        end_session(r);
     }
     pthread_mutex_unlock(&r->lock);
 }
@@ -1176,4 +2166,8 @@ static const video_renderer_funcs_t video_renderer_webos_funcs = {
     .flush = video_renderer_webos_flush,
     .destroy = video_renderer_webos_destroy,
     .update_background = video_renderer_webos_update_background,
+    .play_url = video_renderer_webos_play_url,
+    .control = webos_control,
+    .wants_key = video_renderer_webos_wants_key,
+    .mirror_end = video_renderer_webos_mirror_end,
 };

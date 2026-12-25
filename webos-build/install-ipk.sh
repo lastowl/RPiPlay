@@ -10,14 +10,19 @@
 #      installs that used the towelroot-based boot-root.sh chain
 #   4. removes leftovers of the pre-1.1 layout (binary and script in persist/)
 #   5. starts RPiPlay now
+#   6. restarts the TV and waits for RPiPlay to come back: after an update
+#      LG's video player shows a black screen until the TV restarts
 #
-# Usage: ./webos-build/install-ipk.sh <file.ipk> [tv-ip] [ssh-key]
+# Usage: ./webos-build/install-ipk.sh [--no-reboot] <file.ipk> [tv-ip] [ssh-key]
 set -e
 
+REBOOT=1
+[ "$1" = "--no-reboot" ] && { REBOOT=0; shift; }
+
 IPK=$1
-TV=${2:-192.168.50.99}
+TV=${2:-192.168.1.50}
 KEY=${3:-$HOME/.ssh/uf850v_webos}
-[ -f "$IPK" ] || { echo "usage: $0 <file.ipk> [tv-ip] [ssh-key]"; exit 1; }
+[ -f "$IPK" ] || { echo "usage: $0 [--no-reboot] <file.ipk> [tv-ip] [ssh-key]"; exit 1; }
 
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 APP_ID=com.rpiplay.airplay
@@ -40,6 +45,12 @@ if ! $SSH true >/dev/null 2>&1; then
         [ $i -ge 30 ] && { echo "tv still unreachable 5 min after wake"; exit 1; }
         sleep 10
     done
+fi
+
+# Remember the address wake-tv.sh needs (kept on this computer only)
+MAC=$($SSH 'cat "/sys/class/net/$(route -n | awk "\$1 == \"0.0.0.0\" {print \$8; exit}")/address"' 2>/dev/null || true)
+if [ -n "$MAC" ]; then
+    mkdir -p "$HOME/.config/rpiplay" && echo "$MAC" > "$HOME/.config/rpiplay/mac-$TV"
 fi
 
 echo "=== Installing $(basename "$IPK") on $TV ==="
@@ -101,12 +112,33 @@ $APP_DIR/rpiplay-start.sh stop
 # startup.sh runs once per boot; clear its marker so a reinstall after an
 # uninstall in the same boot really re-applies everything
 rm -f /tmp/rpiplay_startup
-/media/developer/persist/startup.sh
+# The supervisor it starts must not hold this connection open.
+/media/developer/persist/startup.sh < /dev/null > /dev/null 2>&1
 i=0; while [ \$i -lt 15 ] && ! pidof rpiplay >/dev/null; do sleep 1; i=\$((i + 1)); done
 sleep 2
 pidof rpiplay >/dev/null && echo "rpiplay running (pid \$(pidof rpiplay)) - AirPlay should show the TV's name" || { echo "rpiplay failed to start:"; cat /tmp/rpiplay.log; }
 EOF
 echo
-echo "NOTE: installing an app makes webOS 2 reload its bus permissions, which"
-echo "leaves LG's media player stuck (black screen) until the TV restarts."
-echo "Restart the TV before mirroring: power off and on, or as root: reboot"
+if [ $REBOOT = 0 ]; then
+    echo "NOTE: restart the TV before mirroring. Until then mirroring can connect"
+    echo "but show a black screen. Power it off and on, or as root: reboot"
+    exit 0
+fi
+
+echo "=== Restarting the TV (mirroring shows a black screen until it does) ==="
+BOOT=$($SSH 'cat /proc/sys/kernel/random/boot_id')
+[ -n "$BOOT" ] || { echo "can't read the TV's boot id; restart it by hand"; exit 1; }
+$SSH 'sync; (sleep 1; reboot) > /dev/null 2>&1 < /dev/null &' || true
+i=0
+while [ $i -lt 60 ]; do
+    i=$((i + 1))
+    sleep 4
+    # A new boot id means it really restarted, not that it is still going down
+    now=$($SSH 'pidof rpiplay > /dev/null && cat /proc/sys/kernel/random/boot_id' 2>/dev/null || true)
+    if [ -n "$now" ] && [ "$now" != "$BOOT" ]; then
+        echo "TV restarted, rpiplay $VERSION is running"
+        exit 0
+    fi
+done
+echo "FAILED: rpiplay is not back 4 minutes after the restart; check the TV"
+exit 1

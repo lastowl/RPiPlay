@@ -8,6 +8,7 @@
 #include "video_renderer.h"
 
 #define WEBOS_AUDIO_RATE 44100
+#define WEBOS_AAC_BITRATE 192000
 #define WEBOS_AUDIO_CHANNELS 2
 
 /* Push one ADTS AAC-LC frame. Dropped unless a mirroring session is streaming. */
@@ -22,6 +23,9 @@ void audio_renderer_webos_session_end(void);
  * line of the reply goes in out. Returns 1 when a reply came.
  */
 int webos_bus_call(const char *uri, const char *payload, char *out, int out_len, int timeout_ms);
+
+/* The TV reports this volume. 1: tell the sender *db, 0: it knows, -1: retry. */
+int webos_volume_changed(int volume, int muted, float *db);
 
 /* 1 when rpiplay runs under the app's service, without root. */
 int webos_bus_helper(void);
