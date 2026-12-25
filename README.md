@@ -54,13 +54,13 @@ This is about the protocol only. What the TV itself can and cannot do is in
 | **Sound** | | | |
 | Sound while mirroring (AAC-ELD) | ✅ | ✅ | |
 | Live lossless, 16-bit/44.1 kHz | ✅ | ✅ | |
-| Live lossless, 24-bit or 48 kHz | – | 🧪 | |
+| Live lossless, 24-bit or 48 kHz | – | 🧪 | A Mac's Sound output sends 16-bit/44.1 kHz even if only 24-bit/48 kHz is offered. Music's own AirPlay button uses the buffered formats below |
 | Buffered AAC | – | ✅ | What Macs normally send |
 | Buffered lossless, up to 24-bit/48 kHz | – | ✅ | Macs need a hidden setting |
-| PCM and AAC music | 🧪 | – | |
+| PCM and AAC music | 🧪 | – | A Mac sent lossless even when only PCM was offered |
 | 5.1 music | – | ✅ | Mixed down to stereo. Macs need a hidden setting |
 | 7.1 and Dolby Digital Plus music | – | 🧪 | Mixed down to stereo |
-| Asking again for lost sound | 🧪 | 🧪 | |
+| Asking again for lost sound | ✅ | ✅ | Tested with a Mac by dropping packets on purpose |
 | Apple's spatial audio format (APAC) | – | ❌ | We have no decoder for it |
 | **Timing and groups** | | | |
 | Clock sync with the sender | ✅ | ✅ | NTP for AirPlay 1 and mirroring, PTP for AirPlay 2 music |
