@@ -4,8 +4,8 @@ AirPlay screen mirroring from an iPhone or iPad to older LG TVs, with no
 Apple TV and no Raspberry Pi. This is a fork of
 [FD-/RPiPlay](https://github.com/FD-/RPiPlay) that runs directly on the TV.
 
-> **Status: not ready for general use yet.** It has been run on one TV (LG
-> 49UF850V, webOS 2.2.3). Installing needs a **rooted** TV and patches the
+> **Status: not ready for general use yet.** The rooted install was tested
+> on an LG 49UF850V (webOS 2.2.3). That install patches the
 > TV's developer-mode boot script. Please don't install it on a TV you
 > depend on until the
 > [beta-readiness gate](webos-build/TODO.md#beta-readiness-gate-before-any-other-persons-tv-runs-this)
@@ -45,12 +45,12 @@ Sets with webOS 4.5 or later already have AirPlay 2 built in.
 | webOS | Root method | Status |
 |---|---|---|
 | 2.x | [lg-webos2-root](https://github.com/lastowl/lg-webos2-root) | **Tested** (49UF850V) |
-| 3.5–4.x | [DejaVuln](https://github.com/throwaway96/dejavuln-autoroot) / [RootMyTV](https://rootmy.tv) | Untested |
+| 3.5–4.x | [DejaVuln](https://github.com/throwaway96/dejavuln-autoroot) / [RootMyTV](https://rootmy.tv) | iPhone mirroring picture confirmed in Developer Mode on LG 43UJ634V (webOS 3.9, firmware 06.10.75, RPiPlay 1.4.0). Other models and rooted installs are unverified. |
 | 1.x–3.4 | Hardware NVM mod only | No software root available |
 | 4.5+ | — | AirPlay 2 built in |
 
-The video path uses the TV's internal Miracast player, which LG doesn't
-document, so behaviour on other webOS versions is unknown.
+The video path uses the TV's internal Miracast player. Standalone AirPlay
+audio from the iPhone's audio output picker was unsuccessful on the 43UJ634V.
 
 ## Install
 
