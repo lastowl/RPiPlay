@@ -122,9 +122,30 @@ own, but VP9 streams need an app that supports this receiver's extension.
 | Starts with the TV | Yes | No. Open the app after each power-on |
 | Name shown on the phone | The TV's own name | "LG TV", because apps cannot read the TV's name |
 | Turn the screen off from the menu | Yes | No |
-| Apple Home companion | Yes | Not yet. LG's phone app connection should make it possible |
+| Apple Home | Yes, with our companion | Use [Homebridge](#apple-home-without-root) instead |
 
 Without root, use 1.4.0. From 1.5 the package needs root.
+
+### Apple Home without root
+
+You don't need this project for that. If you run
+[Homebridge](https://homebridge.io) on a NAS, a Raspberry Pi or another computer
+that stays on, the
+[homebridge-lgwebos-tv](https://github.com/grzegorz914/homebridge-lgwebos-tv)
+plugin controls LG TVs through the same connection as LG's phone app. Nothing is
+installed on the TV. Going by its documentation and code:
+
+- It covers power, inputs, apps and volume.
+- It can control several TVs. Each is its own accessory and is paired separately
+  in the Home app.
+- It switches a TV on with Wake-on-LAN. Whether an older TV wakes from a full
+  power-off depends on the model.
+- Turning off only the screen needs webOS 4 or later. On older rooted TVs, our
+  companion can do that.
+
+Give the TV a fixed IP address, turn on **LG Connect Apps** in its network
+settings, and accept the prompt on the TV the first time. We have not tested the
+plugin ourselves.
 
 ## Which TVs
 
