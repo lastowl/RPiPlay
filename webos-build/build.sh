@@ -39,6 +39,7 @@ CXXFLAGS="$CFLAGS"
 
 OPENSSL_DIR=/deps/openssl-arm
 PLIST_DIR=/deps/libplist-arm
+FFMPEG_DIR=/deps/ffmpeg-arm
 
 # Isolated GStreamer/glib headers (ARM32 glibconfig.h)
 GST_CFLAGS="-I/deps/gst-cross-include/gstreamer-1.0 -I/deps/gst-cross-include/glib-2.0 -I/deps/gst-cross-include/glib-config"
@@ -50,14 +51,14 @@ mkdir -p $WORKDIR/obj
 
 # Include paths
 INC="-I/src/lib -I/src/lib/playfair -I/src/lib/llhttp -I/src/renderers"
-INC="$INC -I$OPENSSL_DIR/include -I$PLIST_DIR/include"
+INC="$INC -I$OPENSSL_DIR/include -I$PLIST_DIR/include -I$FFMPEG_DIR/include"
 INC="$INC $GST_CFLAGS"
 
 # Defines — no _FILE_OFFSET_BITS=64 / _LARGEFILE64_SOURCE: they redirect to
 # 64-bit symbols that the SDK glibc 2.12 does not have
 DEFS="-DSTANDALONE -D__STDC_CONSTANT_MACROS -D__STDC_LIMIT_MACROS"
 DEFS="$DEFS -DTARGET_POSIX -D_LINUX -D_REENTRANT"
-DEFS="$DEFS -DHAS_GSTREAMER_RENDERER -DHAS_DUMMY_RENDERER"
+DEFS="$DEFS -DHAS_GSTREAMER_RENDERER -DHAS_DUMMY_RENDERER -DHAS_WEBOS_ALAC"
 DEFS="$DEFS -DOPENSSL_API_COMPAT=0x10101000L"
 
 # Compile playfair
@@ -115,6 +116,7 @@ cp $FDK_CACHE/*.o $WORKDIR/obj/
 echo "  webos renderers..."
 $CC $CFLAGS $DEFS $INC -I/webos -c /webos/video_renderer_webos.c -o $WORKDIR/obj/video_renderer_webos.o
 $CC $CFLAGS $DEFS $INC -I/webos $FDK_INC -c /webos/audio_renderer_webos.c -o $WORKDIR/obj/audio_renderer_webos.o
+$CC $CFLAGS $DEFS $INC -I/webos -c /webos/music_webos.c -o $WORKDIR/obj/music_webos.o
 
 # Compile glibc compat shims (getentropy, explicit_bzero for glibc <2.25)
 echo "  glibc compat shims..."
@@ -165,6 +167,7 @@ $CXX $CFLAGS -o /output/rpiplay \
     $WORKDIR/obj/*.o \
     -L$OPENSSL_DIR/lib -lcrypto \
     -L$PLIST_DIR/lib -lplist-2.0 \
+    -L$FFMPEG_DIR/lib -lavcodec -lavutil \
     -L/deps/stub-libs -Wl,--no-as-needed \
     -lgstreamer-1.0 -lgstapp-1.0 -lgstvideo-1.0 -lgobject-2.0 -lglib-2.0 \
     -Wl,--as-needed \

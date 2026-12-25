@@ -648,11 +648,11 @@ raop_handler_setup(raop_conn_t *conn,
 
                     unsigned short cport = 0, dport = 0;
 
-                    if (conn->raop_rtp) {
-                        raop_rtp_start_audio(conn->raop_rtp, use_udp, remote_cport, &cport, &dport);
+                    if (conn->raop_rtp && raop_rtp_start_audio(conn->raop_rtp, use_udp, remote_cport,
+                                                             codec, format, samples, &cport, &dport) == 0) {
                         logger_log(conn->raop->logger, LOGGER_DEBUG, "RAOP initialized success");
                     } else {
-                        logger_log(conn->raop->logger, LOGGER_ERR, "RAOP not initialized at SETUP, playing will fail!");
+                        logger_log(conn->raop->logger, LOGGER_ERR, "RAOP audio SETUP failed");
                         http_response_set_disconnect(response, 1);
                     }
 

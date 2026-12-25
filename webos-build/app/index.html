@@ -407,7 +407,7 @@ function showPin(code) {
     hidePin();
     if (!code) {
         /* opened only to show the code: nothing else to show */
-        if (!document.getElementById("player") && !document.getElementById("status")) window.close();
+        if (!document.getElementById("player") && !document.getElementById("status") && !music) window.close();
         return;
     }
     var el = document.getElementById("pin");
@@ -483,6 +483,126 @@ function releasePlayer() {
     player.parentNode.removeChild(player);
 }
 
+var music = null;
+
+function stopMusic() {
+    if (!music) return;
+    var previous = music;
+    music = null;
+    clearTimeout(previous.timer);
+    if (previous.request) previous.request.abort();
+    resetMusicQueue(previous);
+    if (previous.context.close) previous.context.close();
+    if (previous.label.parentNode) previous.label.parentNode.removeChild(previous.label);
+}
+
+function resetMusicQueue(state) {
+    var pending = state.pending.slice();
+    for (var i = 0; i < pending.length; i++) {
+        try { pending[i].stop(0); } catch (e) {}
+    }
+    state.pending = [];
+    state.nextTime = 0;
+}
+
+function queueMusic(state, data) {
+    if (!data || data.byteLength < 4 || data.byteLength % 4 !== 0) return;
+    var pcm = new DataView(data);
+    var generation = pcm.getUint32(0, true);
+    if (state.generation !== generation) {
+        resetMusicQueue(state);
+        state.generation = generation;
+    }
+    var frames = (pcm.byteLength - 4) / 4;
+    if (!frames) return;
+    var context = state.context;
+    var buffer = context.createBuffer(2, frames, 44100);
+    var left = buffer.getChannelData(0);
+    var right = buffer.getChannelData(1);
+    for (var i = 0; i < frames; i++) {
+        left[i] = pcm.getInt16(4 + 4 * i, true) / 32768;
+        right[i] = pcm.getInt16(6 + 4 * i, true) / 32768;
+    }
+    var source = context.createBufferSource();
+    source.buffer = buffer;
+    source.connect(context.destination);
+    source.onended = function () {
+        var i = state.pending.indexOf(source);
+        if (i >= 0) state.pending.splice(i, 1);
+        source.disconnect();
+    };
+    if (state.nextTime < context.currentTime + 0.015) {
+        state.nextTime = context.currentTime + 0.085;
+    }
+    source.start(state.nextTime);
+    state.pending.push(source);
+    state.nextTime += buffer.duration;
+    if (!state.reported) {
+        state.reported = true;
+        report("ALAC PCM scheduled on Web Audio");
+    }
+}
+
+function pollMusic(state) {
+    if (music !== state) return;
+    function schedule(delay) {
+        if (music === state) state.timer = setTimeout(function () { pollMusic(state); }, delay);
+    }
+    if (state.nextTime > state.context.currentTime + 0.18) {
+        schedule(30);
+        return;
+    }
+    var xhr = new XMLHttpRequest();
+    state.request = xhr;
+    xhr.open("GET", "http://127.0.0.1:" + EVENT_PORT + "/music/" + state.token, true);
+    xhr.responseType = "arraybuffer";
+    xhr.timeout = 1500;
+    xhr.onload = function () {
+        if (music !== state) return;
+        state.request = null;
+        if (xhr.status === 410) {
+            stopMusic();
+            startAirplay(true);
+            return;
+        }
+        if (xhr.status === 200) queueMusic(state, xhr.response);
+        schedule(30);
+    };
+    xhr.onerror = xhr.ontimeout = function () { schedule(100); };
+    xhr.send();
+}
+
+function startMusic(token) {
+    if (!/^[a-f0-9]{32}$/.test(token)) return;
+    if (music && music.token === token) return;
+    stopMusic();
+    releasePlayer();
+    var status = document.getElementById("status");
+    if (status) status.parentNode.removeChild(status);
+    var label = document.createElement("div");
+    label.id = "status";
+    label.textContent = "AirPlay Music";
+    document.body.style.background = "#000";
+    document.body.appendChild(label);
+    var Audio = window.AudioContext || window.webkitAudioContext;
+    if (!Audio) {
+        label.textContent = "Web Audio is unavailable on this TV.";
+        report("ALAC Web Audio unavailable");
+        return;
+    }
+    var context;
+    try {
+        context = new Audio();
+    } catch (e) {
+        label.textContent = "The TV could not start its audio output.";
+        report("ALAC Web Audio initialization failed");
+        return;
+    }
+    music = {token:token, context:context, label:label, pending:[], nextTime:0};
+    if (music.context.resume) music.context.resume();
+    pollMusic(music);
+}
+
 function startPlayer() {
     var lp = launchParams();
     if (lp.notice === "restart") {
@@ -496,10 +616,16 @@ function startPlayer() {
     /* Without root RPiPlay cannot close this app (closeByAppId is private),
      * so at the end of a session it relaunches it with "close". */
     if (lp.close) {
+        stopMusic();
         releasePlayer();
         window.close();
         return;
     }
+    if (typeof lp.musicToken === "string") {
+        startMusic(lp.musicToken);
+        return;
+    }
+    stopMusic();
     if (!launchedForStream()) {
         startAirplay(true);
         return;

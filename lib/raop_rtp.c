@@ -42,6 +42,7 @@ typedef struct raop_rtp_sync_data_s {
 struct raop_rtp_s {
     logger_t *logger;
     raop_callbacks_t callbacks;
+    void *alac_stream;
 
     // Time and sync
     raop_ntp_t *ntp;
@@ -325,7 +326,10 @@ raop_rtp_process_events(raop_rtp_t *raop_rtp, void *cb_data)
 
     /* Handle flush if requested */
     if (flush != NO_FLUSH) {
-        if (raop_rtp->callbacks.audio_flush) {
+        if (raop_rtp->alac_stream) {
+            raop_buffer_flush(raop_rtp->buffer, flush);
+            raop_rtp->callbacks.alac_flush(raop_rtp->alac_stream);
+        } else if (raop_rtp->callbacks.audio_flush) {
             raop_rtp->callbacks.audio_flush(raop_rtp->callbacks.cls);
         }
     }
@@ -492,6 +496,11 @@ raop_rtp_thread_udp(void *arg)
                 unsigned int payload_size;
                 uint64_t timestamp;
                 while ((payload = raop_buffer_dequeue(raop_rtp->buffer, &payload_size, &timestamp, no_resend))) {
+                    if (raop_rtp->alac_stream) {
+                        raop_rtp->callbacks.alac_process(raop_rtp->alac_stream, payload, payload_size);
+                        free(payload);
+                        continue;
+                    }
                     aac_decode_struct aac_data;
                     aac_data.data_len = payload_size;
                     aac_data.data = payload;
@@ -520,8 +529,9 @@ raop_rtp_thread_udp(void *arg)
 }
 
 // Start rtp service, three udp ports
-void
+int
 raop_rtp_start_audio(raop_rtp_t *raop_rtp, int use_udp, unsigned short control_rport,
+                     uint64_t codec, uint64_t format, uint64_t samples,
                      unsigned short *control_lport, unsigned short *data_lport)
 {
     logger_log(raop_rtp->logger, LOGGER_INFO, "raop_rtp starting audio");
@@ -531,8 +541,10 @@ raop_rtp_start_audio(raop_rtp_t *raop_rtp, int use_udp, unsigned short control_r
 
     MUTEX_LOCK(raop_rtp->run_mutex);
     if (raop_rtp->running || !raop_rtp->joined) {
+        if (control_lport) *control_lport = raop_rtp->control_lport;
+        if (data_lport) *data_lport = raop_rtp->data_lport;
         MUTEX_UNLOCK(raop_rtp->run_mutex);
-        return;
+        return 0;
     }
 
     /* Initialize ports and sockets */
@@ -544,7 +556,20 @@ raop_rtp_start_audio(raop_rtp_t *raop_rtp, int use_udp, unsigned short control_r
     if (raop_rtp_init_sockets(raop_rtp, use_ipv6, use_udp) < 0) {
         logger_log(raop_rtp->logger, LOGGER_ERR, "raop_rtp initializing sockets failed");
         MUTEX_UNLOCK(raop_rtp->run_mutex);
-        return;
+        return -1;
+    }
+    if (codec == 2 && raop_rtp->callbacks.alac_start) {
+        /* AirPlay ALAC, 44.1 kHz, 16-bit stereo, 352 frames per packet. */
+        if (format == (1ULL << 18) && samples == 352) {
+            raop_rtp->alac_stream = raop_rtp->callbacks.alac_start();
+        }
+        if (!raop_rtp->alac_stream) {
+            logger_log(raop_rtp->logger, LOGGER_ERR, "Could not start the negotiated ALAC stream");
+            closesocket(raop_rtp->csock);
+            closesocket(raop_rtp->dsock);
+            MUTEX_UNLOCK(raop_rtp->run_mutex);
+            return -1;
+        }
     }
     if (control_lport) *control_lport = raop_rtp->control_lport;
     if (data_lport) *data_lport = raop_rtp->data_lport;
@@ -554,6 +579,7 @@ raop_rtp_start_audio(raop_rtp_t *raop_rtp, int use_udp, unsigned short control_r
 
     THREAD_CREATE(raop_rtp->thread, raop_rtp_thread_udp, raop_rtp);
     MUTEX_UNLOCK(raop_rtp->run_mutex);
+    return 0;
 }
 
 void
@@ -674,6 +700,11 @@ raop_rtp_stop(raop_rtp_t *raop_rtp)
 
     /* Join the thread */
     THREAD_JOIN(raop_rtp->thread);
+
+    if (raop_rtp->alac_stream) {
+        raop_rtp->callbacks.alac_stop(raop_rtp->alac_stream);
+        raop_rtp->alac_stream = NULL;
+    }
 
     if (raop_rtp->csock != -1) closesocket(raop_rtp->csock);
     if (raop_rtp->dsock != -1) closesocket(raop_rtp->dsock);

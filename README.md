@@ -49,8 +49,20 @@ Sets with webOS 4.5 or later already have AirPlay 2 built in.
 | 1.x–3.4 | Hardware NVM mod only | No software root available |
 | 4.5+ | — | AirPlay 2 built in |
 
-The video path uses the TV's internal Miracast player. Standalone AirPlay
-audio from the iPhone's audio output picker was unsuccessful on the 43UJ634V.
+The video path uses the TV's internal Miracast player.
+
+### Standalone AirPlay audio (experimental)
+
+Choose **LG TV** from the iPhone's audio output picker while the TV receiver
+is running. The standalone player accepts ALAC at 44.1 kHz, 16-bit stereo,
+with 352 samples per packet. The TV app plays the decoded PCM with Web Audio.
+This path is available in Developer Mode. Screen mirroring continues to use
+the existing Miracast player and AAC audio.
+
+The webOS build includes the ALAC decoder from
+[FFmpeg 8.1.4](https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz). The pinned
+source and static build configuration are in
+[`webos-build/Dockerfile`](webos-build/Dockerfile).
 
 ## Install
 

@@ -60,6 +60,9 @@ int stop_server();
 
 typedef video_renderer_t *(*video_init_func_t)(logger_t *logger, video_renderer_config_t const *config);
 typedef audio_renderer_t *(*audio_init_func_t)(logger_t *logger, video_renderer_t *video_renderer, audio_renderer_config_t const *config);
+#ifdef HAS_WEBOS_ALAC
+#include "webos-build/music_webos.h"
+#endif
 
 typedef struct video_renderer_list_entry_s {
     const char *name;
@@ -397,6 +400,12 @@ int start_server(std::vector<char> hw_addr, std::string name, bool debug_log,
     raop_cbs.conn_init = conn_init;
     raop_cbs.conn_destroy = conn_destroy;
     raop_cbs.audio_process = audio_process;
+#ifdef HAS_WEBOS_ALAC
+    raop_cbs.alac_start = webos_alac_start;
+    raop_cbs.alac_process = webos_alac_process;
+    raop_cbs.alac_flush = webos_alac_flush;
+    raop_cbs.alac_stop = webos_alac_stop;
+#endif
     raop_cbs.video_process = video_process;
     raop_cbs.audio_flush = audio_flush;
     raop_cbs.video_flush = video_flush;

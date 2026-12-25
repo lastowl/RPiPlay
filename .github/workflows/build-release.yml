@@ -7,7 +7,7 @@ name: build-release
 on:
   push:
     tags: ["v*"]
-    branches: [webos-port, webos39-codec-diagnostics]
+    branches: [webos-port, webos39-codec-diagnostics, webos39-alac-playback]
   pull_request:
   workflow_dispatch:
 

@@ -13,6 +13,7 @@
 
 #include "video_renderer.h"
 #include "webos_av.h"
+#include "music_webos.h"
 #include <assert.h>
 #include <stdlib.h>
 #include <gst/gst.h>
@@ -391,6 +392,20 @@ static void launch_app(video_renderer_webos_t *r) {
     r->bound_ms = 0;
     r->stale_inode = 0;
     r->last_ready_check = 0;
+}
+
+int webos_launch_music(const char *token) {
+    char payload[160], reply[256];
+    snprintf(payload, sizeof(payload),
+             "{\"id\":\"" APP_ID "\",\"params\":{\"musicToken\":\"%s\"}}", token);
+    if (!webos_bus_call("luna://com.webos.applicationManager/launch", payload,
+                        reply, sizeof(reply), 5000))
+        return 0;
+    const char *result = strstr(reply, "\"returnValue\"");
+    if (!result) return 0;
+    result += sizeof("\"returnValue\"") - 1;
+    result += strspn(result, ": \t");
+    return strncmp(result, "true", 4) == 0;
 }
 
 static int udp_port_bound(void);
@@ -778,14 +793,20 @@ static void url_decode(char *s) {
     *out = 0;
 }
 
-static void send_http(int c, const char *type, const char *body, int len) {
+static void send_http(int c, const char *status, const char *type, const void *body, int len) {
     char head[256];
     int n = snprintf(head, sizeof(head),
-                     "HTTP/1.0 200 OK\r\nContent-Type: %s\r\nContent-Length: %d\r\n"
+                     "HTTP/1.0 %s\r\nContent-Type: %s\r\nContent-Length: %d\r\n"
                      "Access-Control-Allow-Origin: *\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
-                     type, len);
+                     status, type, len);
     send(c, head, n, 0);
-    send(c, body, len, 0);
+    const char *bytes = body;
+    while (len > 0) {
+        ssize_t sent = send(c, bytes, len, 0);
+        if (sent <= 0) break;
+        bytes += sent;
+        len -= sent;
+    }
 }
 
 /* Debug: with RPIPLAY_LATENCY_TEST=<path of clock.html> the server also
@@ -807,7 +828,9 @@ static void *app_event_thread(void *arg) {
         return NULL;
     }
     for (;;) {
-        int c = accept(srv, NULL, NULL);
+        struct sockaddr_in peer;
+        socklen_t peer_len = sizeof(peer);
+        int c = accept(srv, (struct sockaddr *)&peer, &peer_len);
         if (c < 0) continue;
         char req[2048];
         int n = recv(c, req, sizeof(req) - 1, 0);
@@ -824,9 +847,18 @@ static void *app_event_thread(void *arg) {
         }
         msg++;
         msg[strcspn(msg, "? \r\n")] = 0;
+        if (!strncmp(msg, "music/", 6)) {
+            unsigned char pcm[WEBOS_MUSIC_RESPONSE_SIZE];
+            int size = peer.sin_addr.s_addr == htonl(INADDR_LOOPBACK) ?
+                webos_music_read(msg + 6, pcm) : -1;
+            send_http(c, size < 0 ? "410 Gone" : "200 OK",
+                      "application/octet-stream", pcm, size < 0 ? 0 : size);
+            close(c);
+            continue;
+        }
         if (latency_test && !strcmp(msg, "time")) {
             char body[32];
-            send_http(c, "text/plain", body, snprintf(body, sizeof(body), "%lld", now_ms()));
+            send_http(c, "200 OK", "text/plain", body, snprintf(body, sizeof(body), "%lld", now_ms()));
             close(c);
             continue;
         }
@@ -835,7 +867,7 @@ static void *app_event_thread(void *arg) {
             FILE *f = fopen(latency_test, "r");
             int len = f ? (int)fread(page, 1, sizeof(page), f) : 0;
             if (f) fclose(f);
-            send_http(c, "text/html", page, len);
+            send_http(c, "200 OK", "text/html", page, len);
             close(c);
             continue;
         }

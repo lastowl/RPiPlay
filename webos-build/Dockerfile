@@ -66,6 +66,22 @@ RUN wget -q https://github.com/libimobiledevice/libplist/releases/download/2.3.0
     && make install \
     && cd .. && rm -rf libplist-2.3.0*
 
+# Static FFmpeg libraries with only the ALAC decoder enabled.
+RUN wget -q https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz \
+    && echo '8155bdaf6640bfcec206d543a152832d1737a225eb64edf7d9e4f912f0f04bac  ffmpeg-8.1.4.tar.xz' | sha256sum -c - \
+    && tar xf ffmpeg-8.1.4.tar.xz \
+    && cd ffmpeg-8.1.4 \
+    && ./configure --prefix=/deps/ffmpeg-arm --target-os=linux --arch=arm \
+       --cross-prefix=arm-webos-linux-gnueabi- --enable-cross-compile \
+       --extra-cflags="$TCFLAGS" --enable-static --disable-shared \
+       --disable-programs --disable-doc --disable-autodetect --disable-network \
+       --disable-avdevice --disable-avfilter --disable-avformat --disable-swscale \
+       --disable-swresample --disable-everything --enable-decoder=alac \
+       --disable-asm --disable-runtime-cpudetect \
+    && make -j"$(nproc)" \
+    && make install \
+    && cd .. && rm -rf ffmpeg-8.1.4*
+
 # Create isolated GStreamer/glib headers for ARM cross-compilation
 # (compile-time only - the final binary links against symbol stubs)
 RUN mkdir -p /deps/gst-cross-include && \
