@@ -471,6 +471,18 @@ document.addEventListener("keydown", function (e) {
     }
 }, true);
 
+function releasePlayer() {
+    var player = document.getElementById("player");
+    if (!player) return;
+
+    player.pause();
+    player.removeAttribute("src");
+    while (player.firstChild) player.removeChild(player.firstChild);
+    // A paused Miracast element can keep the native media session open.
+    player.load();
+    player.parentNode.removeChild(player);
+}
+
 function startPlayer() {
     var lp = launchParams();
     if (lp.notice === "restart") {
@@ -483,9 +495,8 @@ function startPlayer() {
     }
     /* Without root RPiPlay cannot close this app (closeByAppId is private),
      * so at the end of a session it relaunches it with "close". */
-    if (launchParams().close) {
-        var old = document.getElementById("player");
-        if (old) old.pause();
+    if (lp.close) {
+        releasePlayer();
         window.close();
         return;
     }
@@ -500,11 +511,7 @@ function startPlayer() {
     }
     /* a code on screen stays until RPiPlay sends {"pin":""} */
     var p = readParams();
-    var old = document.getElementById("player");
-    if (old) {
-        old.pause();
-        old.parentNode.removeChild(old);
-    }
+    releasePlayer();
 
     var option = {
         mediaTransportType: "MIRACAST",
