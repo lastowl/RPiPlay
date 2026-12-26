@@ -45,9 +45,7 @@ html, body {
     width: 88vmin; height: 88vmin;
     top: 50%; left: 50%;
     margin: -44vmin 0 0 -44vmin;
-    background-size: contain;
-    background-repeat: no-repeat;
-    background-position: center;
+    object-fit: contain;
 }
 .music-caption {
     position: absolute; bottom: 5vh; left: 5vw;
@@ -545,7 +543,13 @@ function setMusicArtwork(state, url) {
     state.artworkURL = url;
     var background = url ? 'url("' + url + '")' : "none";
     state.backdrop.style.backgroundImage = background;
-    state.cover.style.backgroundImage = background;
+    if (url) {
+        state.cover.src = url;
+        state.cover.style.display = "block";
+    } else {
+        state.cover.removeAttribute("src");
+        state.cover.style.display = "none";
+    }
     if (previous) window.URL.revokeObjectURL(previous);
 }
 
@@ -570,7 +574,6 @@ function updateMusicArtwork(state, revision) {
             return;
         }
         setMusicArtwork(state, window.URL.createObjectURL(xhr.response));
-        report("AirPlay Music artwork displayed");
     };
     xhr.onerror = xhr.ontimeout = function () {
         if (state.artworkRequest === xhr) {
@@ -710,7 +713,15 @@ function startMusic(token) {
     }
     var backdrop = layer(label, "backdrop");
     layer(label, "shade");
-    var cover = layer(label, "cover");
+    var cover = document.createElement("img");
+    cover.className = "music-cover";
+    cover.alt = "";
+    cover.style.display = "none";
+    cover.onload = function () { report("AirPlay Music artwork decoded"); };
+    cover.onerror = function () {
+        if (cover.getAttribute("src")) report("AirPlay Music artwork decode failed");
+    };
+    label.appendChild(cover);
     var caption = layer(label, "caption");
     var idle = layer(caption, "idle");
     var title = layer(caption, "title");

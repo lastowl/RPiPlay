@@ -15,6 +15,8 @@
 #define PCM_CAPACITY 11025
 #define MAX_ALAC_PACKET 32768
 #define MAX_DMAP_SIZE 65536
+#define ARTWORK_PAIR_WINDOW_MS 750
+#define ARTWORK_TIMESTAMP_SLOP 44100U
 
 typedef struct {
     char title[WEBOS_MUSIC_TEXT_SIZE + 1];
@@ -36,6 +38,7 @@ typedef struct {
     uint32_t generation;
     music_metadata_t metadata;
     uint64_t metadata_timestamp;
+    long long metadata_received_ms;
     unsigned char *artwork;
     size_t artwork_size;
     const char *artwork_type;
@@ -186,9 +189,22 @@ static long long music_now_ms(void) {
     return 1000LL * now.tv_sec + now.tv_nsec / 1000000;
 }
 
+/* A cover and its text normally share an RTP stamp. Some clients send
+ * separate nearby stamps for the same item. Only use that fallback when
+ * the two messages also arrived close together. Unsigned subtraction
+ * preserves proximity when a 32-bit RTP timestamp wraps. */
+static int artwork_matches(const music_stream_t *stream, uint64_t timestamp, long long now) {
+    if (timestamp && stream->artwork_timestamp == timestamp) return 1;
+    if (llabs(now - stream->artwork_received_ms) > ARTWORK_PAIR_WINDOW_MS) return 0;
+    if (!timestamp || !stream->artwork_timestamp) return 1;
+    uint32_t distance = (uint32_t)(timestamp - stream->artwork_timestamp);
+    return distance <= ARTWORK_TIMESTAMP_SLOP ||
+           (uint32_t)(0U - distance) <= ARTWORK_TIMESTAMP_SLOP;
+}
+
 static int artwork_visible(const music_stream_t *stream) {
     return stream->artwork && (!stream->metadata_timestamp || !stream->artwork_timestamp ||
-           stream->metadata_timestamp == stream->artwork_timestamp);
+           artwork_matches(stream, stream->metadata_timestamp, stream->metadata_received_ms));
 }
 
 static void clear_artwork(music_stream_t *stream) {
@@ -205,13 +221,14 @@ void webos_alac_metadata(void *handle, const unsigned char *data, unsigned int s
         (!next.has_title && !next.has_artist && !next.has_album)) return;
 
     pthread_mutex_lock(&lock);
+    long long now = music_now_ms();
     int new_title = next.has_title && strcmp(stream->metadata.title, next.title);
     int new_album = next.has_album ? strcmp(stream->metadata.album, next.album) : new_title;
     if (new_album && stream->artwork) {
-        if (timestamp && stream->artwork_timestamp) {
-            if (timestamp != stream->artwork_timestamp) clear_artwork(stream);
-        } else if (music_now_ms() - stream->artwork_received_ms > 750) {
-            /* Older senders can deliver the artwork just before untimed metadata. */
+        int belongs_to_old_album = stream->metadata_timestamp &&
+            stream->artwork_timestamp == stream->metadata_timestamp &&
+            stream->artwork_timestamp != timestamp;
+        if (belongs_to_old_album || !artwork_matches(stream, timestamp, now)) {
             clear_artwork(stream);
         }
     } else if (timestamp && artwork_visible(stream)) {
@@ -223,7 +240,10 @@ void webos_alac_metadata(void *handle, const unsigned char *data, unsigned int s
     if (next.has_title) strcpy(stream->metadata.title, next.title);
     if (next.has_artist) strcpy(stream->metadata.artist, next.artist);
     if (next.has_album) strcpy(stream->metadata.album, next.album);
-    if (timestamp || new_title || new_album) stream->metadata_timestamp = timestamp;
+    if (timestamp || new_title || new_album) {
+        stream->metadata_timestamp = timestamp;
+        stream->metadata_received_ms = now;
+    }
     pthread_mutex_unlock(&lock);
 }
 
@@ -252,7 +272,10 @@ void webos_alac_artwork(void *handle, const unsigned char *data, unsigned int si
     stream->artwork_timestamp = timestamp;
     stream->artwork_received_ms = music_now_ms();
     if (++stream->artwork_revision == 0) stream->artwork_revision++;
+    int visible = artwork_visible(stream);
     pthread_mutex_unlock(&lock);
+    printf("[webos-music] artwork received (%u bytes, visible=%d)\n", size, visible);
+    fflush(stdout);
 }
 
 static char *write_json_string(char *out, const char *text) {
