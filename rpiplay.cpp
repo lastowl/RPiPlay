@@ -47,9 +47,9 @@ extern "C" {
 #ifdef RPIPLAY_WEBOS
 #include "lib/mirror_test.h"
 #include "webos-build/buffered_worker.h"
+#include "webos-build/volume_watch.h"
 #ifdef RPIPLAY_WITH_ALAC
 #include "webos-build/realtime_view.h"
-#include "webos-build/volume_watch.h"
 #endif
 #endif
 #include "lib/stream.h"
