@@ -51,6 +51,14 @@ if ! mkdir $LOCK 2>/dev/null; then
     exit 0
 fi
 
+# Tells the app's service to wait for this script when the TV starts. The
+# service's jail sees /media/internal but not persist.
+marker=/media/internal/.rpiplay-rooted
+[ -L "$marker" ] && rm -f "$marker"
+[ -f "$marker" ] || : > "$marker"
+chown root:root "$marker" 2>/dev/null
+chmod 644 "$marker"
+
 # The app's service may run its own RPiPlay without root (opened before this
 # started, or restarted by it during an install): two would both advertise.
 luna-send -n 1 -w 5000 luna://com.rpiplay.airplay.service/stop '{}' \

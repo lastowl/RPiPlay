@@ -229,15 +229,16 @@ void print_info(char *name) {
 }
 
 int main(int argc, char *argv[]) {
-#ifdef RPIPLAY_ROOT_ONLY
-    if (geteuid() != 0) {
-        fprintf(stderr, "This development receiver requires the root supervisor.\n");
-        return 1;
-    }
-    // Match the installed Hybrid beta. Preserve explicit supervisor choices.
+#ifdef RPIPLAY_INTEGRATED
+    // Preserve explicit choices from the supervisor or the app's service.
     setenv("RPIPLAY_MODE", "hybrid", 0);
-    setenv("RPIPLAY_RELOCK_TEST", "1", 0);
-    setenv("RPIPLAY_PEERSX_TEST", "1", 0);
+    if (geteuid() == 0) {
+        setenv("RPIPLAY_RELOCK_TEST", "1", 0);
+        setenv("RPIPLAY_PEERSX_TEST", "1", 0);
+    } else {
+        // AirPlay 2 group timing needs ports 319 and 320, refused without root.
+        setenv("RPIPLAY_REALTIME_ONLY", "1", 0);
+    }
 #endif
     init_signals();
 

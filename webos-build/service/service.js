@@ -34,7 +34,11 @@ var BIN = __dirname + '/rpiplay';
 var DEFAULT_NAME = 'LG TV';
 var LOG_LINES = 200;
 var RESTART_MS = 2000;
-var ROOT_REQUIRED = false; // Enabled only in the staged root beta.
+var CLASSIC_AVAILABLE = false; // Enabled only in the integrated package.
+/* Left by the root boot script. While the TV starts, wait for that receiver
+ * instead of briefly advertising a second one under another name. */
+var ROOT_MARKER = '/media/internal/.rpiplay-rooted';
+var ROOT_WAIT_S = 120;
 
 var service = new Service(SERVICE_ID);
 var child = null;
@@ -75,6 +79,14 @@ function rootedRpiplay() {
         } catch (e) {}
     });
     return found;
+}
+
+function waitingForRoot() {
+    try {
+        var st = fs.lstatSync(ROOT_MARKER);
+        return st.isFile() && st.uid === 0 &&
+            parseFloat(fs.readFileSync('/proc/uptime', 'utf8')) < ROOT_WAIT_S;
+    } catch (e) { return false; }
 }
 
 function answer(stream, id, payload) {
@@ -185,7 +197,7 @@ function writeChoice(file, value) {
 
 function confText(forget) {
     return 'access=' + access + '\n' + 'mode=' + mode + '\n' +
-        (ROOT_REQUIRED ? 'classic=' + (classicMusic ? '1' : '0') + '\n' : '') +
+        (CLASSIC_AVAILABLE ? 'classic=' + (classicMusic ? '1' : '0') + '\n' : '') +
         'quality=' + mirrorQuality + '\n' +
         'audio=' + audioBackend + '\n' +
         (password ? 'password=' + password + '\n' : '') +
@@ -222,7 +234,7 @@ function takeSettings(payload) {
     if (['auto', 'hd60', 'qhd60', 'fit60', 'uhd30', 'hevc60', 'wide59', 'hevc51', 'full42', 'adaptive', 'hevc30'].indexOf(quality) >= 0 && quality !== mirrorQuality)
         mirrorQuality = quality;
     var md = payload && payload.mode;
-    if (ROOT_REQUIRED && payload && typeof payload.classicMusic === 'boolean')
+    if (CLASSIC_AVAILABLE && payload && typeof payload.classicMusic === 'boolean')
         classicMusic = payload.classicMusic;
     if (typeof md === 'string' && /^(ap1|ap2|hybrid)$/.test(md) && md !== mode) {
         mode = md;
@@ -319,8 +331,8 @@ service.register('start', function (message) {
             return message.respond({ returnValue: false, errorText: 'Could not save receiver settings.' });
         return message.respond(status());
     }
-    if (ROOT_REQUIRED)
-        return message.respond({ returnValue: false, errorText: 'RPiPlay Beta requires root.' });
+    if (!child && waitingForRoot())
+        return message.respond({ returnValue: false, waitingForRoot: true, errorText: 'Waiting for the root receiver.' });
     var saved = writeAudioBackend();
     if (!writeChoice('mirror-quality', mirrorQuality)) saved = false;
     if (changed && child) child.kill();   /* restarts with the new settings */

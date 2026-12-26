@@ -821,7 +821,7 @@ function startAirplay(manual) {
         if (generation !== startupGeneration) return;
         callService("start", settingsPayload(), function (r) {
             if (generation !== startupGeneration || !manual) return;
-            if (r && !r.returnValue && r.errorText === "RPiPlay Beta requires root.") {
+            if (r && !r.returnValue && r.waitingForRoot) {
                 if (retries === 60) showStatus({waitingForRoot:true});
                 if (retries-- > 0) {
                     startupTimer = setTimeout(attempt, 2000);

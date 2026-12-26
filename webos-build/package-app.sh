@@ -17,7 +17,7 @@ OUTDIR="$SCRIPT_DIR/output"
 BIN="$OUTDIR/rpiplay"
 if [ "${RPIPLAY_PACKAGE_INTEGRATED:-0}" = 1 ]; then
     OUTDIR="$OUTDIR/integrated"
-    VERSION=1.5.40
+    VERSION=1.6.0
     BIN="$OUTDIR/rpiplay"
 fi
 OUT="$OUTDIR/${APP_ID}_${VERSION}_all.ipk"
@@ -57,7 +57,7 @@ for path in (app/'appinfo.json', svc/'package.json'):
     values = json.loads(path.read_text())
     values["version"] = sys.argv[1]
     if path.name == 'appinfo.json':
-        values['title'] = 'RPiPlay Beta (root required)'
+        values['title'] = 'RPiPlay Beta'
     path.write_text(json.dumps(values, indent=4) + "\n")
 def change(path, old, new):
     text = path.read_text()
@@ -70,7 +70,7 @@ change(app/'index.html', 'var CLASSIC_AVAILABLE = false;', 'var CLASSIC_AVAILABL
 change(app/'rpiplay-start.sh', 'CLASSIC_AVAILABLE=0', 'CLASSIC_AVAILABLE=1')
 change(app/'rpiplay-start.sh', '${mode:-ap1}', '${mode:-hybrid}')
 change(svc/'service.js', "var mode = 'ap1';", "var mode = 'hybrid';")
-change(svc/'service.js', 'var ROOT_REQUIRED = false;', 'var ROOT_REQUIRED = true;')
+change(svc/'service.js', 'var CLASSIC_AVAILABLE = false;', 'var CLASSIC_AVAILABLE = true;')
 PY
 fi
 mkdir -p "$SVC/perch"

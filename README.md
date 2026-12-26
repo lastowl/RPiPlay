@@ -123,13 +123,15 @@ own, but VP9 streams need an app that supports this receiver's extension.
 | | Rooted | Developer Mode only |
 |---|---|---|
 | Screen mirroring | Yes | Yes |
-| AirPlay 2 music and several speakers | Yes | No. AirPlay 2 keeps time on network ports 319 and 320, and webOS does not let ordinary apps open them |
+| Music to this TV | Yes | From 1.6, being tested |
+| Music in step with other speakers | Yes | No. AirPlay 2 groups keep time on network ports 319 and 320, and webOS does not let ordinary apps open them |
 | Starts with the TV | Yes | No. Open the app after each power-on |
 | Name shown on the phone | The TV's own name | "LG TV", because apps cannot read the TV's name |
 | Turn the screen off from the menu | Yes | No |
 | Apple Home | [Homebridge](#apple-home-without-root) for now. Our companion comes later | [Homebridge](#apple-home-without-root) |
 
-Without root, use 1.4.0. From 1.5 the package needs root.
+From 1.6 one package covers both. It is not released yet, and not tested on a TV
+without root. Until then, use 1.4.0 without root: 1.5 needs root.
 
 ### Apple Home without root
 

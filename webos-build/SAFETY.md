@@ -125,6 +125,10 @@ returns.
 | `rpiplay-forgot` | `rpiplay-start.sh` | Last "Forget paired devices" request handled |
 | `rpiplay.conf` | you (optional) | Same keys as `rpiplay-app.conf`; overrides the app |
 
+From 1.6, `rpiplay-start.sh` also leaves an empty file,
+`/media/internal/.rpiplay-rooted`. It tells the app to wait for the rooted
+receiver while the TV starts.
+
 `install-ipk.sh` and `tv-run.sh` also delete `persist/rpiplay` and
 `persist/rpiplay-start.sh` (left over from installs before 1.1).
 
@@ -133,6 +137,7 @@ returns.
 ```sh
 rm -f $P/startup.sh $P/powerwatch.sh $P/powerwatch.log $P/devmode_token $P/root_authorized_keys
 rm -f $P/rpiplay-key.pem $P/rpiplay-paired $P/rpiplay-app.conf $P/rpiplay-forgot $P/rpiplay.conf
+rm -f /media/internal/.rpiplay-rooted
 ```
 
 Without root, the app keeps its key and paired list in
@@ -448,6 +453,7 @@ luna-send -n 1 -w 30000 luna://com.webos.appInstallService/dev/remove '{"id":"co
 rm -f $P/startup.sh $P/powerwatch.sh $P/powerwatch.log $P/devmode_token $P/root_authorized_keys
 rm -f $P/rpiplay-key.pem $P/rpiplay-paired $P/rpiplay-app.conf $P/rpiplay-forgot $P/rpiplay.conf
 rm -rf /media/internal/.rpiplay
+rm -f /media/internal/.rpiplay-rooted
 rm -f /var/lib/webosbrew/init.d/60-rpiplay   # 3.5
 rm -rf $P/smpslot
 rmdir /media/cryptofs/apps/usr/palm/applications/com.lgerp.appinstaller 2>/dev/null   # 2.3: session expires normally again

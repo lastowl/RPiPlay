@@ -186,6 +186,8 @@ typedef struct video_renderer_webos_s {
     /* Stats, logged every STATS_SECONDS while streaming */
     long long last_stats, input_start;
     long long mirror_over;      /* us, when the picture ended, 0 while there is one */
+    const void *mirror_source;  /* the timing source of the stream, one for each connection */
+    int covered;                /* a video plays over a stream that was there before it */
     unsigned input_count;
     int audio_level_buffers;
     unsigned video_pushed, audio_pushed;
@@ -1631,8 +1633,10 @@ static void open_url(video_renderer_webos_t *r, const char *url, double start) {
     clear_photos(r);
     snprintf(r->play_url, sizeof(r->play_url), "%s", url);
     r->play_start = start;
+    /* A phone may go on mirroring below the video it hands over. */
+    r->covered = r->sps_pps && !r->mirror_over;
     r->play_url_mode = 1;
-    r->stream_width = r->stream_height = 0;
+    if (!r->covered) r->stream_width = r->stream_height = 0;
     if (r->app_launched) close_app(r);
     launch_app(r);
 }
@@ -1758,6 +1762,41 @@ static int native_mirror(video_renderer_webos_t *r, unsigned char *data, int len
 }
 #endif
 
+/* The player shows a video. Keep what the mirror needs to go on after it. */
+static void keep_covered(video_renderer_webos_t *r, unsigned char *data, int len, int type) {
+    int hevc = type >= 2;
+    if (!(type & 1)) {
+        int w = 0, h = 0;
+        if (hevc) hevc_dimensions(data, len, &w, &h);
+        else sps_size(data, len, &w, &h);
+        if (w && h) {
+            r->stream_width = w;
+            r->stream_height = h;
+        }
+        r->hevc = hevc;
+        gop_clear(r);
+        r->gop_valid = 0;
+    } else {
+        int key = hevc ? hevc_key(data, len) : is_idr(data, len);
+        if (key || r->gop_count == GOP_MAX_BUFFERS || r->gop_bytes + len > GOP_MAX_BYTES) {
+            gop_clear(r);
+            r->gop_valid = key;
+        }
+        if (!r->gop_valid) return;
+    }
+    GstBuffer *kept = gst_buffer_new_and_alloc(len);
+    assert(kept != NULL);
+    gst_buffer_fill(kept, 0, data, len);
+    if (!(type & 1)) {
+        if (r->sps_pps) gst_buffer_unref(r->sps_pps);
+        r->sps_pps = kept;
+        return;
+    }
+    if (hevc || r->fast_ts || r->timed_replay) stamp(r, kept);
+    r->gop[r->gop_count++] = kept;
+    r->gop_bytes += len;
+}
+
 static void video_renderer_webos_render_buffer(video_renderer_t *renderer, raop_ntp_t *ntp, unsigned char *data, int data_len, uint64_t pts, int type) {
     video_renderer_webos_t *r = (video_renderer_webos_t *)renderer;
 
@@ -1766,8 +1805,16 @@ static void video_renderer_webos_render_buffer(video_renderer_t *renderer, raop_
     pthread_mutex_lock(&r->lock);
     r->mirror_over = 0;
 
-    /* A mirroring stream replaces the music screen or a /play URL session. */
+    /* A new mirroring stream replaces the music screen or a /play URL session.
+     * One that was there before the video waits below it. */
+    int covered = r->play_url_mode && r->covered && r->mirror_source == ntp;
+    r->mirror_source = ntp;
     if (r->music.owner) close_app(r);
+    if (covered) {
+        keep_covered(r, data, data_len, type);
+        pthread_mutex_unlock(&r->lock);
+        return;
+    }
     if (r->play_url_mode) {
         clear_photos(r);
         r->play_url_mode = 0;
@@ -2104,6 +2151,7 @@ static void video_renderer_webos_mirror_end(video_renderer_t *renderer) {
     pthread_t thread;
     pthread_mutex_lock(&r->lock);
     r->mirror_over = now_us();
+    r->covered = 0;
     pthread_mutex_unlock(&r->lock);
     if (!pthread_create(&thread, NULL, mirror_end_thread, r)) pthread_detach(thread);
 }
