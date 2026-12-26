@@ -32,12 +32,7 @@ html, body {
     position: absolute; top: 0; bottom: 0; left: 0; right: 0;
 }
 .music-backdrop {
-    background-size: cover;
-    background-position: center;
-    -webkit-transform: scale(1.12);
-    transform: scale(1.12);
-    -webkit-filter: blur(36px);
-    filter: blur(36px);
+    background: #202634;
 }
 .music-shade { background: rgba(8, 10, 16, 0.56); }
 .music-cover {
@@ -532,6 +527,10 @@ function stopMusic() {
     if (previous.request) previous.request.abort();
     if (previous.metadataRequest) previous.metadataRequest.abort();
     if (previous.artworkRequest) previous.artworkRequest.abort();
+    if (previous.artworkPreload) {
+        previous.artworkPreload.onload = previous.artworkPreload.onerror = null;
+    }
+    if (previous.artworkPendingURL) window.URL.revokeObjectURL(previous.artworkPendingURL);
     setMusicArtwork(previous, null);
     resetMusicQueue(previous);
     if (previous.context.close) previous.context.close();
@@ -541,8 +540,6 @@ function stopMusic() {
 function setMusicArtwork(state, url) {
     var previous = state.artworkURL;
     state.artworkURL = url;
-    var background = url ? 'url("' + url + '")' : "none";
-    state.backdrop.style.backgroundImage = background;
     if (url) {
         state.cover.src = url;
         state.cover.style.display = "block";
@@ -558,8 +555,18 @@ function updateMusicArtwork(state, revision) {
     state.artworkRevision = revision;
     if (state.artworkRequest) state.artworkRequest.abort();
     state.artworkRequest = null;
-    setMusicArtwork(state, null);
-    if (!revision || !window.URL || !window.URL.createObjectURL) return;
+    if (state.artworkPreload) {
+        state.artworkPreload.onload = state.artworkPreload.onerror = null;
+        state.artworkPreload = null;
+    }
+    if (state.artworkPendingURL) {
+        window.URL.revokeObjectURL(state.artworkPendingURL);
+        state.artworkPendingURL = null;
+    }
+    if (!revision || !window.URL || !window.URL.createObjectURL) {
+        setMusicArtwork(state, null);
+        return;
+    }
 
     var xhr = new XMLHttpRequest();
     state.artworkRequest = xhr;
@@ -573,7 +580,27 @@ function updateMusicArtwork(state, revision) {
             state.artworkRevision = null;
             return;
         }
-        setMusicArtwork(state, window.URL.createObjectURL(xhr.response));
+        /* Decode before replacing the visible cover. The old webOS browser
+         * could stall Web Audio while painting a new full-screen image. */
+        var url = window.URL.createObjectURL(xhr.response);
+        var preload = new Image();
+        state.artworkPreload = preload;
+        state.artworkPendingURL = url;
+        preload.onload = function () {
+            if (music !== state || state.artworkPreload !== preload) return;
+            state.artworkPreload = null;
+            state.artworkPendingURL = null;
+            setMusicArtwork(state, url);
+        };
+        preload.onerror = function () {
+            if (state.artworkPreload !== preload) return;
+            state.artworkPreload = null;
+            state.artworkPendingURL = null;
+            window.URL.revokeObjectURL(url);
+            state.artworkRevision = null;
+            setMusicArtwork(state, null);
+        };
+        preload.src = url;
     };
     xhr.onerror = xhr.ontimeout = function () {
         if (state.artworkRequest === xhr) {
