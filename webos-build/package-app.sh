@@ -75,7 +75,9 @@ PY
 fi
 mkdir -p "$SVC/perch"
 cp "$SCRIPT_DIR/perch-vod.js" "$SCRIPT_DIR/hls-ts.js" "$SCRIPT_DIR/alac-url.js" "$SCRIPT_DIR/alac-info.js" "$SCRIPT_DIR/hls-master.js" "$SCRIPT_DIR/mp4-index.js" "$SCRIPT_DIR/fcup.js" "$SCRIPT_DIR/output/media/ffmpeg" "$SVC/perch/"
-cp "${CA_BUNDLE:-/etc/ssl/cert.pem}" "$SVC/perch/ca.pem"
+CA=${CA_BUNDLE:-/etc/ssl/cert.pem}                      # macOS
+[ -f "$CA" ] || CA=/etc/ssl/certs/ca-certificates.crt   # Debian, Ubuntu
+cp "$CA" "$SVC/perch/ca.pem"
 chmod 755 "$SVC/perch/ffmpeg"
 chmod 755 "$SVC/rpiplay" "$APP/rpiplay-start.sh"
 rmdir "$APP/bin"
