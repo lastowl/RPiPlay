@@ -633,8 +633,11 @@ function queueMusic(state, data) {
     var pcm = new DataView(data);
     var generation = pcm.getUint32(0, true);
     if (state.generation !== generation) {
+        var switchedTrack = state.generation !== undefined;
         resetMusicQueue(state);
         state.generation = generation;
+        state.switchedTrack = switchedTrack;
+        if (switchedTrack) report("AirPlay Music audio queue reset for new track");
     }
     var frames = (pcm.byteLength - 4) / 4;
     if (!frames) return;
@@ -655,8 +658,11 @@ function queueMusic(state, data) {
         source.disconnect();
     };
     if (state.nextTime < context.currentTime + 0.015) {
-        state.nextTime = context.currentTime + 0.085;
+        /* FLUSH has already discarded the old track. Avoid adding the
+         * normal startup cushion to every track transition. */
+        state.nextTime = context.currentTime + (state.switchedTrack ? 0.035 : 0.085);
     }
+    state.switchedTrack = false;
     source.start(state.nextTime);
     state.pending.push(source);
     state.nextTime += buffer.duration;
@@ -689,7 +695,9 @@ function pollMusic(state) {
             return;
         }
         if (xhr.status === 200) queueMusic(state, xhr.response);
-        schedule(30);
+        /* A FLUSH may be followed by a short empty interval. Poll promptly
+         * for the first frames of the next song. */
+        schedule(state.switchedTrack ? 10 : 30);
     };
     xhr.onerror = xhr.ontimeout = function () { schedule(100); };
     xhr.send();
