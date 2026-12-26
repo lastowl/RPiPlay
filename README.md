@@ -52,7 +52,7 @@ This is about the protocol only. What the TV itself can and cannot do is in
 | FairPlay setup for mirroring | ✅ | ✅ | |
 | FairPlay setup for Mac Music | ✅ | – | |
 | Unencrypted audio | 🧪 | – | Open access only |
-| IPv6 | 🧪 | 🧪 | Off by default |
+| IPv6 | 🧪 | ✅ | Music from an iPhone. Off by default |
 | RSA-encrypted audio | ❌ | – | Used by old, non-Apple senders |
 | Apple device authentication (MFi) | – | 🔒 | Tested and working with a valid certificate. We do not provide certificates or support for this |
 | Connecting without shared Wi-Fi | ❌ | ❌ | Optional |
