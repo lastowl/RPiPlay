@@ -149,6 +149,24 @@ video {
 </style>
 </head>
 <body>
+<style>
+.music .lyrics-open-button { position: absolute; top: 4vh; right: 4vw; z-index: 2; }
+.music .lyrics-panel {
+    position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: 3;
+    box-sizing: border-box; padding: 4vh 5vw; background: #152333; color: #fff;
+}
+.music .lyrics-panel button, .music .lyrics-open-button {
+    padding: 0.6em 1em; background: #263b52; color: #fff; border: 1px solid #87a2bf;
+    border-radius: 0.4em; font: 2.7vh sans-serif;
+}
+.music .lyrics-text {
+    position: absolute; top: 4vh; right: 5vw; bottom: 12vh; left: 5vw;
+    padding: 0 2vw; overflow-y: auto; overflow-x: hidden; text-align: center;
+    font: 5vh/1.35 sans-serif; white-space: pre-line; word-wrap: break-word;
+}
+.music .lyrics-back { position: absolute; right: 5vw; bottom: 3vh; }
+</style>
+<script src="lyrics.js"></script>
 <script>
 /*
  * Plays the RTP/MPEG-TS stream RPiPlay sends to udpPort through the TV's
@@ -978,6 +996,7 @@ function showMusic(token) {
     primary.className = "primary";
     button("Forward →", 39);
     button("Next ↓", 40);
+    var lyrics = createMusicLyrics(frame);
     function hint() {
         controls.style.display = enabled ? "" : "none";
         primary.textContent = systemClock ? "OK  Play / Pause" : playingNow ? "OK  Pause" : "OK  Play";
@@ -1075,6 +1094,11 @@ function showMusic(token) {
         release();
     }
     function keyDown(e) {
+        if (!stopped && !document.hidden && !document.getElementById("notice") && lyrics.keyDown(e)) {
+            release();
+            e.preventDefault();
+            return;
+        }
         if (available() && press(e.keyCode)) e.preventDefault();
     }
     function keyUp(e) {
@@ -1191,6 +1215,7 @@ function showMusic(token) {
                             data.playing === false || data.playing === 0 ? "Paused" :
                             playing ? "Now playing" : "";
         var end = millis(data.durationMs), pos = millis(data.positionMs);
+        lyrics.update(text(data.title), text(data.artist), text(data.album), end);
         // A sender flush can replace the actual position with a frame
         // count. Hold the paused clock until an explicit seek or resume.
         var paused = data.playing === false || data.playing === 0;
@@ -1238,6 +1263,7 @@ function showMusic(token) {
     frame.stopMusic = function () {
         stopped = true;
         frame.onclick = null;
+        lyrics.stop();
         document.removeEventListener("keydown", keyDown, true);
         document.removeEventListener("keyup", keyUp, true);
         document.removeEventListener("visibilitychange", visibility);
