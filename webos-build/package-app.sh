@@ -17,7 +17,7 @@ OUTDIR="$SCRIPT_DIR/output"
 BIN="$OUTDIR/rpiplay"
 if [ "${RPIPLAY_PACKAGE_INTEGRATED:-0}" = 1 ]; then
     OUTDIR="$OUTDIR/integrated"
-    VERSION=1.6.0
+    VERSION=1.6.1
     BIN="$OUTDIR/rpiplay"
 fi
 OUT="$OUTDIR/${APP_ID}_${VERSION}_all.ipk"

@@ -22,6 +22,7 @@ AirPlay 1 mirroring to AirPlay 2.
 |---|---|
 | **Screen mirroring** | Picture and sound up to 1080p at 60 fps, with rotation. About 50 ms behind the phone. **1.5** adds HEVC and larger sizes where the TV can decode them. |
 | **Music** (1.5) | AirPlay 2 with title, artwork, progress and lossless up to 24-bit/48 kHz. The sender picks the format, and Macs usually send AAC. |
+| **Lyrics** (1.6) | In the music view the Blue button shows the song's lyrics from [LRCLIB](https://lrclib.net). Nothing is sent until you press it. Then the title, artist, album and length go to that site. Contributed by lonpetrov. |
 | **Several speakers** (1.5) | Plays in step with other AirPlay 2 speakers. |
 | **Video** (1.5) | Plays a video link from an app or Safari on the TV itself, with seeking, subtitles and audio tracks. |
 | **Remote control** | The phone's volume slider sets the TV's volume. **1.5**: the TV remote can play, pause, skip and seek. |

@@ -3,6 +3,12 @@ function createMusicLyrics(frame) {
     var lookupDelay = 500;
     var nextRequestAt = 0;
     var request = null, timer = null, track = null, complete = false, visible = false;
+    // webOS 2 has no KeyboardEvent.repeat: a held key arrives as new presses.
+    var held = 0, heldAt = 0;
+    function keyUp(event) {
+        if (event.keyCode === held) held = 0;
+    }
+    document.addEventListener("keyup", keyUp, true);
     var panel = append("div", "lyrics-panel", frame);
     var view = append("div", "lyrics-text", panel);
     var back = append("button", "lyrics-back", panel);
@@ -155,7 +161,11 @@ function createMusicLyrics(frame) {
         keyDown: function (event) {
             var key = event.keyCode;
             if ((key === 406 && (track || visible)) || (key === 13 && visible)) {
-                if (!event.repeat) toggle();
+                var now = Date.now();
+                // A press is new if the key was up, or silent for a second.
+                if (!event.repeat && (held !== key || now - heldAt > 1000)) toggle();
+                held = key;
+                heldAt = now;
                 return true;
             }
             if (visible && (key === 38 || key === 40)) {
@@ -164,6 +174,9 @@ function createMusicLyrics(frame) {
             }
             return false;
         },
-        stop: cancel
+        stop: function () {
+            cancel();
+            document.removeEventListener("keyup", keyUp, true);
+        }
     };
 }
